@@ -6,6 +6,11 @@
  * client-side .pptx generation.
  */
 
+import {
+  beginImportSession,
+  finishImportSession,
+  importSingleSlide,
+} from "./pixso-importer";
 import type {
   ExportMode,
   ExportOptions,
@@ -892,9 +897,9 @@ async function extractSlideFromFrame(
 // ── Plugin Entrypoint ────────────────────────────────────────────────────────
 
 pixso.showUI(__html__, {
-  width: 384,
-  height: 548,
-  title: "Pixso IO — Export to PPTX",
+  width: 388,
+  height: 580,
+  title: "Pixso IO — PPTX & PDF",
   themeColors: true,
 });
 
@@ -939,6 +944,60 @@ pixso.ui.onmessage = async (msg: UIMessage) => {
 
   if (msg.kind === "close") {
     pixso.closePlugin();
+    return;
+  }
+
+  if (msg.kind === "startImport") {
+    try {
+      beginImportSession(msg.slideWidth, msg.slideHeight, msg.sourceName);
+      post({ kind: "importReady" });
+    } catch (err: any) {
+      post({
+        kind: "slideImported",
+        slideNum: 0,
+        totalSlides: msg.totalSlides,
+        elementCount: 0,
+        success: false,
+        error: err?.message || String(err),
+      });
+    }
+    return;
+  }
+
+  if (msg.kind === "importSlide") {
+    try {
+      const count = await importSingleSlide(msg.slide, msg.slideNum, msg.options);
+      post({
+        kind: "slideImported",
+        slideNum: msg.slideNum,
+        totalSlides: msg.totalSlides,
+        elementCount: count,
+        success: true,
+      });
+    } catch (err: any) {
+      console.error("[pixso-io] Slide import failed:", err);
+      post({
+        kind: "slideImported",
+        slideNum: msg.slideNum,
+        totalSlides: msg.totalSlides,
+        elementCount: 0,
+        success: false,
+        error: err?.message || String(err),
+      });
+    }
+    return;
+  }
+
+  if (msg.kind === "finishImport") {
+    finishImportSession();
+    sendFrames();
+    try {
+      pixso.notify(
+        `Imported ${msg.slideCount} slide(s) (${msg.elementCount} elements)`
+      );
+    } catch {
+      // Ignore notify errors
+    }
     return;
   }
 

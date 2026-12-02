@@ -1,5 +1,5 @@
 {
-  "name": "Pixso IO — Export to PPTX",
+  "name": "Pixso IO — PPTX & PDF",
   "id": "pixso-io-pptx",
   "api": "1.0.0",
   "main": "code.js",

@@ -25,6 +25,16 @@ export interface ExportOptions {
   sortOrder: SortOrder;
 }
 
+export interface ImportOptions {
+  slideSpacing: number; // px between imported frames
+  layout: "horizontal" | "vertical" | "grid";
+  createFrames: boolean; // wrap each slide in a Pixso Frame
+  scale: number; // 1.0 = original size
+  textAsCurves?: boolean; // PDF vector curves mode
+  withBackground?: boolean; // PDF vector mode: include raster background layer
+  boardSize?: string; // "original" or "1920x1080" etc.
+}
+
 export interface FrameCandidate {
   id: string;
   name: string;
@@ -42,6 +52,12 @@ export interface ShadowEffect {
   blurRadius: number; // px
   offsetX: number; // px
   offsetY: number; // px
+}
+
+export interface GlowEffect {
+  color: string;
+  opacity: number; // 0..1
+  radius: number; // px
 }
 
 export interface GradientStop {
@@ -78,6 +94,7 @@ interface BaseElement {
   rotation?: number; // degrees
   opacity?: number; // 0..1
   shadow?: ShadowEffect;
+  glow?: GlowEffect;
 }
 
 export interface RectElement extends BaseElement {
@@ -110,11 +127,22 @@ export interface LineElement extends BaseElement {
   strokeWidth: number;
 }
 
+export interface ConnectorElement extends BaseElement {
+  type: "connector";
+  x2: number;
+  y2: number;
+  stroke: string;
+  strokeWidth: number;
+  headEnd?: "arrow" | "diamond" | "oval" | "none";
+  tailEnd?: "arrow" | "diamond" | "oval" | "none";
+}
+
 export interface TextElement extends BaseElement {
   type: "text";
   text: string;
   runs?: TextRun[];
   fontSize: number; // px
+  fontWeight?: string;
   fontFamily?: string;
   color: string;
   bold?: boolean;
@@ -122,8 +150,12 @@ export interface TextElement extends BaseElement {
   underline?: boolean;
   align?: "left" | "center" | "right" | "justify";
   verticalAlign?: "top" | "middle" | "bottom";
-  lineHeight?: number; // px
+  lineHeight?: number; // px (export) or multiplier <= 4 (import)
   charSpacing?: number; // px
+  paddingTop?: number;
+  paddingRight?: number;
+  paddingBottom?: number;
+  paddingLeft?: number;
 }
 
 export interface ImageElement extends BaseElement {
@@ -137,26 +169,36 @@ export interface ShapeElement extends BaseElement {
   svg: string;
   fill?: string;
   fillOpacity?: number;
+  gradient?: GradientFill;
   stroke?: string;
   strokeWidth?: number;
   noFill?: boolean;
+}
+
+export interface GroupElement extends BaseElement {
+  type: "group";
+  children: SlideElement[];
 }
 
 export type SlideElement =
   | RectElement
   | EllipseElement
   | LineElement
+  | ConnectorElement
   | TextElement
   | ImageElement
-  | ShapeElement;
+  | ShapeElement
+  | GroupElement;
 
 export interface SlideData {
-  id: string;
-  name: string;
+  id?: string;
+  name?: string;
   index: number;
   width: number; // px
   height: number; // px
   background?: string; // #RRGGBB
+  backgroundGradient?: GradientFill;
+  backgroundImage?: string; // data URL
   elements: SlideElement[];
 }
 
@@ -165,6 +207,22 @@ export type UIMessage =
   | { kind: "ready" }
   | { kind: "refreshFrames" }
   | { kind: "startExport"; options: ExportOptions }
+  | {
+      kind: "startImport";
+      totalSlides: number;
+      slideWidth: number;
+      slideHeight: number;
+      sourceName: string;
+      options: ImportOptions;
+    }
+  | {
+      kind: "importSlide";
+      slide: SlideData;
+      slideNum: number;
+      totalSlides: number;
+      options: ImportOptions;
+    }
+  | { kind: "finishImport"; slideCount: number; elementCount: number }
   | { kind: "notify"; message: string; error?: boolean }
   | { kind: "close" };
 
@@ -191,4 +249,13 @@ export type PluginMessage =
   | {
       kind: "exportError";
       error: string;
+    }
+  | { kind: "importReady" }
+  | {
+      kind: "slideImported";
+      slideNum: number;
+      totalSlides: number;
+      elementCount: number;
+      success: boolean;
+      error?: string;
     };

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Pixso IO — Export to PowerPoint</title>
+    <title>Pixso IO — PPTX &amp; PDF</title>
   </head>
   <body>
     <div id="app" class="app">
@@ -29,85 +29,181 @@
         </button>
       </header>
 
+      <nav class="tabs" role="tablist" aria-label="Mode">
+        <button id="tab-export" class="tab-btn is-active" role="tab" aria-selected="true" type="button" data-tab="export">
+          Export (.pptx)
+        </button>
+        <button id="tab-import" class="tab-btn" role="tab" aria-selected="false" type="button" data-tab="import">
+          Import (.pptx / .pdf)
+        </button>
+      </nav>
+
       <main class="main">
-        <!-- Frames selector -->
-        <section class="section">
-          <div class="section-head">
-            <span class="section-title">Frames <span id="frame-counter" class="badge">0</span></span>
-            <div class="section-actions">
-              <button id="btn-select-all" class="link-btn" type="button">All</button>
-              <span class="sep">·</span>
-              <button id="btn-select-none" class="link-btn" type="button">None</button>
+        <!-- ══════════ EXPORT PANEL ══════════ -->
+        <div id="panel-export" class="tab-panel" role="tabpanel">
+          <section class="section">
+            <div class="section-head">
+              <span class="section-title">Frames <span id="frame-counter" class="badge">0</span></span>
+              <div class="section-actions">
+                <button id="btn-select-all" class="link-btn" type="button">All</button>
+                <span class="sep">·</span>
+                <button id="btn-select-none" class="link-btn" type="button">None</button>
+              </div>
             </div>
-          </div>
-          <div id="frames-list" class="frames-list" role="list">
-            <div class="empty-state">Scanning current page…</div>
-          </div>
-        </section>
+            <div id="frames-list" class="frames-list" role="list">
+              <div class="empty-state">Scanning current page…</div>
+            </div>
+          </section>
 
-        <!-- Export Mode -->
-        <section class="section">
-          <div class="section-head">
-            <span class="section-title">Export Mode</span>
-          </div>
-          <div class="mode-grid" role="radiogroup" aria-label="Export mode">
-            <label class="mode-card" data-mode="hybrid">
-              <input type="radio" name="export-mode" value="hybrid" checked />
-              <span class="mode-name">Hybrid</span>
-              <span class="mode-desc">Editable text + 2x PNG vectors</span>
+          <section class="section">
+            <div class="section-head">
+              <span class="section-title">Export Mode</span>
+            </div>
+            <div class="mode-grid" role="radiogroup" aria-label="Export mode">
+              <label class="mode-card" data-mode="hybrid">
+                <input type="radio" name="export-mode" value="hybrid" checked />
+                <span class="mode-name">Hybrid</span>
+                <span class="mode-desc">Editable text + 2x PNG vectors</span>
+              </label>
+              <label class="mode-card" data-mode="editable">
+                <input type="radio" name="export-mode" value="editable" />
+                <span class="mode-name">Editable</span>
+                <span class="mode-desc">Native shapes &amp; SVG paths</span>
+              </label>
+              <label class="mode-card" data-mode="visual">
+                <input type="radio" name="export-mode" value="visual" />
+                <span class="mode-name">Visual</span>
+                <span class="mode-desc">Pixel-perfect PNG slides</span>
+              </label>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="options-row">
+              <div class="field">
+                <label for="slide-size">Slide Size</label>
+                <select id="slide-size">
+                  <option value="original" selected>Original Frame</option>
+                  <option value="16x9">16:9 Widescreen</option>
+                  <option value="4x3">4:3 Standard</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="sort-order">Slide Order</label>
+                <select id="sort-order">
+                  <option value="reading" selected>Reading (Row → Col)</option>
+                  <option value="canvas">Canvas Tree</option>
+                  <option value="name">Name (A → Z)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="raster-scale">Scale</label>
+                <select id="raster-scale">
+                  <option value="1">1x</option>
+                  <option value="2" selected>2x</option>
+                  <option value="3">3x</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field filename-field">
+              <label for="file-name">File Name</label>
+              <div class="input-wrap">
+                <input id="file-name" type="text" value="presentation" placeholder="presentation" spellcheck="false" />
+                <span class="input-suffix">.pptx</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- ══════════ IMPORT PANEL ══════════ -->
+        <div id="panel-import" class="tab-panel hidden" role="tabpanel">
+          <section class="section">
+            <div class="section-head">
+              <span class="section-title">Source File</span>
+              <button id="btn-clear-file" class="link-btn hidden" type="button">Clear</button>
+            </div>
+            <label id="drop-zone" class="drop-zone" for="import-file-input">
+              <input id="import-file-input" type="file" accept=".pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation" hidden />
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="drop-icon">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+              <span id="drop-title" class="drop-title">Choose .pptx or .pdf file</span>
+              <span id="drop-sub" class="drop-sub">Drag &amp; drop here or click to browse · 100% local</span>
             </label>
-            <label class="mode-card" data-mode="editable">
-              <input type="radio" name="export-mode" value="editable" />
-              <span class="mode-name">Editable</span>
-              <span class="mode-desc">Native shapes &amp; SVG paths</span>
+
+            <div id="file-summary" class="file-summary hidden">
+              <div class="file-summary-name" id="file-summary-name"></div>
+              <div class="file-summary-meta" id="file-summary-meta"></div>
+            </div>
+          </section>
+
+          <!-- Password Prompt (shown only for encrypted files) -->
+          <section id="password-section" class="section hidden">
+            <div class="section-head">
+              <span class="section-title">Password Required</span>
+            </div>
+            <div class="password-row">
+              <input id="import-password" type="password" placeholder="Enter file password…" autocomplete="off" />
+              <button id="btn-unlock" class="secondary-btn" type="button">Unlock</button>
+            </div>
+          </section>
+
+          <!-- PDF-specific options -->
+          <section id="pdf-options-section" class="section hidden">
+            <div class="section-head">
+              <span class="section-title">PDF Mode</span>
+            </div>
+            <div class="pdf-mode-grid" role="radiogroup" aria-label="PDF import mode">
+              <label class="mode-card is-active" data-pdf-mode="raster">
+                <input type="radio" name="pdf-mode" value="raster" checked />
+                <span class="mode-name">Raster + Text</span>
+                <span class="mode-desc">2x page render + editable text</span>
+              </label>
+              <label class="mode-card" data-pdf-mode="vector">
+                <input type="radio" name="pdf-mode" value="vector" />
+                <span class="mode-name">Vector Curves</span>
+                <span class="mode-desc">SVG paths + extracted images</span>
+              </label>
+            </div>
+            <label id="pdf-bg-row" class="checkbox-row hidden">
+              <input id="pdf-with-bg" type="checkbox" checked />
+              <span>Include raster background layer under vectors</span>
             </label>
-            <label class="mode-card" data-mode="visual">
-              <input type="radio" name="export-mode" value="visual" />
-              <span class="mode-name">Visual</span>
-              <span class="mode-desc">Pixel-perfect PNG slides</span>
-            </label>
-          </div>
-        </section>
+          </section>
 
-        <!-- Layout & Options -->
-        <section class="section">
-          <div class="options-row">
-            <div class="field">
-              <label for="slide-size">Slide Size</label>
-              <select id="slide-size">
-                <option value="original" selected>Original Frame</option>
-                <option value="16x9">16:9 Widescreen</option>
-                <option value="4x3">4:3 Standard</option>
-              </select>
+          <section class="section">
+            <div class="section-head">
+              <span class="section-title">Canvas Layout</span>
             </div>
-            <div class="field">
-              <label for="sort-order">Slide Order</label>
-              <select id="sort-order">
-                <option value="reading" selected>Reading (Row → Col)</option>
-                <option value="canvas">Canvas Tree</option>
-                <option value="name">Name (A → Z)</option>
-              </select>
+            <div class="options-row">
+              <div class="field">
+                <label for="import-layout">Arrangement</label>
+                <select id="import-layout">
+                  <option value="horizontal" selected>Horizontal Row</option>
+                  <option value="grid">Grid (3 Cols)</option>
+                  <option value="vertical">Vertical Column</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="import-spacing">Gap (px)</label>
+                <input id="import-spacing" type="number" min="0" max="1000" step="10" value="80" />
+              </div>
+              <div class="field">
+                <label for="import-scale">Scale</label>
+                <select id="import-scale">
+                  <option value="1" selected>1x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="2">2x</option>
+                </select>
+              </div>
             </div>
-            <div class="field field-sm">
-              <label for="raster-scale">Scale</label>
-              <select id="raster-scale">
-                <option value="1">1x</option>
-                <option value="2" selected>2x</option>
-                <option value="3">3x</option>
-              </select>
-            </div>
-          </div>
+          </section>
+        </div>
 
-          <div class="field filename-field">
-            <label for="file-name">File Name</label>
-            <div class="input-wrap">
-              <input id="file-name" type="text" value="presentation" placeholder="presentation" spellcheck="false" />
-              <span class="input-suffix">.pptx</span>
-            </div>
-          </div>
-        </section>
-
-        <!-- Progress / Status -->
+        <!-- Shared Progress / Status -->
         <section id="status-box" class="status-box hidden" aria-live="polite">
           <div class="status-row">
             <span id="status-text" class="status-text">Ready</span>
@@ -122,6 +218,9 @@
       <footer class="footer">
         <button id="btn-export" class="primary-btn" type="button" disabled>
           Export .pptx
+        </button>
+        <button id="btn-import" class="primary-btn hidden" type="button" disabled>
+          Import to Pixso
         </button>
       </footer>
     </div>

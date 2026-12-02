@@ -1,7 +1,7 @@
 {
   "name": "pixso-io",
-  "version": "0.1.0",
-  "description": "Export Pixso frames to editable PowerPoint (.pptx) presentations — 100% client-side",
+  "version": "0.2.0",
+  "description": "Import & Export plugin for Pixso — editable PowerPoint (.pptx) and PDF converter",
   "type": "module",
   "scripts": {
     "build:ui": "vite build",
@@ -12,7 +12,11 @@
     "dev": "npm run build:ui -- --watch"
   },
   "dependencies": {
+    "canvas2svg": "^1.0.16",
+    "cfb": "^1.2.2",
+    "emf-converter": "^5.0.4",
     "jszip": "^3.10.1",
+    "pdfjs-dist": "^6.5.438",
     "pptxgenjs": "^4.0.1",
     "svg-path-parser": "^1.1.0"
   },

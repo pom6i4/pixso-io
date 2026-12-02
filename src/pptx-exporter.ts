@@ -375,7 +375,7 @@ export async function exportSlidesToPptx(
 
   for (let i = 0; i < slides.length; i++) {
     const slideData = slides[i];
-    log(`Building slide ${i + 1} of ${slides.length} (${slideData.name})…`);
+    log(`Building slide ${i + 1} of ${slides.length} (${slideData.name || `Slide ${i + 1}`})…`);
 
     const slide = pptx.addSlide();
     if (slideData.background) {
