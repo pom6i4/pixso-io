@@ -14,6 +14,7 @@ import {
 import type {
   ExportMode,
   ExportOptions,
+  ExportScope,
   FrameCandidate,
   GradientFill,
   PluginMessage,
@@ -287,22 +288,14 @@ function sortFrameList(frames: FrameCandidate[], order: SortOrder): FrameCandida
   return copy;
 }
 
-function collectFrameCandidates(): {
-  pageName: string;
-  fileName: string;
-  frames: FrameCandidate[];
-  selectionIds: string[];
-} {
-  const page = pixso.currentPage;
-  const selSet = new Set<string>((page.selection || []).map((n: any) => n.id));
-  const frames: FrameCandidate[] = [];
-
+function collectPageFrames(page: any, selSet: Set<string>): FrameCandidate[] {
+  const pageFrames: FrameCandidate[] = [];
   for (const child of page.children || []) {
     if (child.visible === false) continue;
     if (!SLIDE_CONTAINER_TYPES.has(child.type)) continue;
     const bounds = getNodeBounds(child);
     if (bounds.width < 10 || bounds.height < 10) continue;
-    frames.push({
+    pageFrames.push({
       id: child.id,
       name: child.name || "Untitled Frame",
       type: child.type,
@@ -311,13 +304,45 @@ function collectFrameCandidates(): {
       x: Math.round(bounds.x),
       y: Math.round(bounds.y),
       selected: selSet.has(child.id),
+      pageId: page.id,
+      pageName: page.name || "Page",
     });
+  }
+  return sortFrameList(pageFrames, "reading");
+}
+
+function collectFrameCandidates(scope: ExportScope = "currentPage"): {
+  pageName: string;
+  pageCount: number;
+  scope: ExportScope;
+  fileName: string;
+  frames: FrameCandidate[];
+  selectionIds: string[];
+} {
+  const currentPage = pixso.currentPage;
+  const allPages: any[] = Array.isArray(pixso.root?.children)
+    ? pixso.root.children
+    : [currentPage];
+  const selSet = new Set<string>(
+    (currentPage.selection || []).map((n: any) => n.id)
+  );
+
+  let frames: FrameCandidate[] = [];
+  if (scope === "allPages") {
+    for (const pg of allPages) {
+      const pgSel = pg.id === currentPage.id ? selSet : new Set<string>();
+      frames.push(...collectPageFrames(pg, pgSel));
+    }
+  } else {
+    frames = collectPageFrames(currentPage, selSet);
   }
 
   return {
-    pageName: page.name || "Page 1",
-    fileName: (pixso.root && pixso.root.name) || page.name || "Presentation",
-    frames: sortFrameList(frames, "reading"),
+    pageName: currentPage.name || "Page 1",
+    pageCount: allPages.length,
+    scope,
+    fileName: (pixso.root && pixso.root.name) || currentPage.name || "Presentation",
+    frames,
     selectionIds: Array.from(selSet),
   };
 }
@@ -896,15 +921,19 @@ async function extractSlideFromFrame(
 
 // ── Plugin Entrypoint ────────────────────────────────────────────────────────
 
+let activeExportScope: ExportScope = "currentPage";
+let suppressPageChangeEvents = false;
+
 pixso.showUI(__html__, {
-  width: 388,
-  height: 580,
+  width: 396,
+  height: 604,
   title: "Pixso IO — PPTX & PDF",
   themeColors: true,
 });
 
-function sendFrames(): void {
-  const payload = collectFrameCandidates();
+function sendFrames(scope?: ExportScope): void {
+  if (scope) activeExportScope = scope;
+  const payload = collectFrameCandidates(activeExportScope);
   post({ kind: "framesList", ...payload });
 }
 
@@ -925,11 +954,19 @@ try {
   // Some runtime versions do not emit selectionchange
 }
 
+try {
+  pixso.on("currentpagechange", () => {
+    if (!suppressPageChangeEvents) sendFrames();
+  });
+} catch {
+  // Some runtime versions do not emit currentpagechange
+}
+
 pixso.ui.onmessage = async (msg: UIMessage) => {
   if (!msg || !msg.kind) return;
 
   if (msg.kind === "ready" || msg.kind === "refreshFrames") {
-    sendFrames();
+    sendFrames(msg.scope);
     return;
   }
 
@@ -989,11 +1026,19 @@ pixso.ui.onmessage = async (msg: UIMessage) => {
   }
 
   if (msg.kind === "finishImport") {
-    finishImportSession();
+    const substitutedFonts = finishImportSession();
     sendFrames();
+    post({
+      kind: "importSummary",
+      slideCount: msg.slideCount,
+      elementCount: msg.elementCount,
+      cancelled: msg.cancelled,
+      substitutedFonts,
+    });
     try {
+      const prefix = msg.cancelled ? "Stopped — imported" : "Imported";
       pixso.notify(
-        `Imported ${msg.slideCount} slide(s) (${msg.elementCount} elements)`
+        `${prefix} ${msg.slideCount} slide(s) (${msg.elementCount} elements)`
       );
     } catch {
       // Ignore notify errors
@@ -1002,18 +1047,51 @@ pixso.ui.onmessage = async (msg: UIMessage) => {
   }
 
   if (msg.kind === "startExport") {
+    const originalPage = pixso.currentPage;
+    suppressPageChangeEvents = true;
     try {
       const opts = msg.options;
-      const page = pixso.currentPage;
+      const scope: ExportScope = opts.scope || activeExportScope;
       const idSet = new Set(opts.frameIds);
 
-      // Resolve selected frame nodes in order
-      const matchedNodes: any[] = [];
-      for (const ch of page.children || []) {
-        if (idSet.has(ch.id)) matchedNodes.push(ch);
+      const pagesToScan: any[] =
+        scope === "allPages" && Array.isArray(pixso.root?.children)
+          ? pixso.root.children
+          : [originalPage];
+
+      // Build ordered (page, frame) pairs preserving page order & per-page sortOrder
+      const orderedJobs: Array<{ page: any; frame: any }> = [];
+      for (const pg of pagesToScan) {
+        const pgNodes: any[] = [];
+        for (const ch of pg.children || []) {
+          if (idSet.has(ch.id)) pgNodes.push(ch);
+        }
+        if (pgNodes.length === 0) continue;
+
+        const candidates: FrameCandidate[] = pgNodes.map((n) => {
+          const b = getNodeBounds(n);
+          return {
+            id: n.id,
+            name: n.name || "Slide",
+            type: n.type,
+            width: b.width,
+            height: b.height,
+            x: b.x,
+            y: b.y,
+            selected: true,
+            pageId: pg.id,
+            pageName: pg.name,
+          };
+        });
+        const sorted = sortFrameList(candidates, opts.sortOrder);
+        const nodeMap = new Map(pgNodes.map((n) => [n.id, n]));
+        for (const cand of sorted) {
+          const f = nodeMap.get(cand.id);
+          if (f) orderedJobs.push({ page: pg, frame: f });
+        }
       }
 
-      if (matchedNodes.length === 0) {
+      if (orderedJobs.length === 0) {
         post({
           kind: "exportError",
           error: "Select at least one frame to export.",
@@ -1021,32 +1099,21 @@ pixso.ui.onmessage = async (msg: UIMessage) => {
         return;
       }
 
-      // Apply requested sort order
-      const candidates: FrameCandidate[] = matchedNodes.map((n) => {
-        const b = getNodeBounds(n);
-        return {
-          id: n.id,
-          name: n.name || "Slide",
-          type: n.type,
-          width: b.width,
-          height: b.height,
-          x: b.x,
-          y: b.y,
-          selected: true,
-        };
-      });
-      const sorted = sortFrameList(candidates, opts.sortOrder);
-      const nodeMap = new Map(matchedNodes.map((n) => [n.id, n]));
-
       const slides: SlideData[] = [];
-      for (let i = 0; i < sorted.length; i++) {
-        const frame = nodeMap.get(sorted[i].id);
-        if (!frame) continue;
+      for (let i = 0; i < orderedJobs.length; i++) {
+        const { page: jobPage, frame } = orderedJobs[i];
+        if (pixso.currentPage?.id !== jobPage.id) {
+          try {
+            pixso.currentPage = jobPage;
+          } catch {
+            // Continue if runtime supports off-page export directly
+          }
+        }
         post({
           kind: "exportProgress",
           current: i + 1,
-          total: sorted.length,
-          message: `Reading slide ${i + 1}/${sorted.length}: ${frame.name}`,
+          total: orderedJobs.length,
+          message: `Reading slide ${i + 1}/${orderedJobs.length}: ${frame.name}`,
         });
         const slide = await extractSlideFromFrame(frame, i, opts);
         slides.push(slide);
@@ -1063,6 +1130,15 @@ pixso.ui.onmessage = async (msg: UIMessage) => {
         kind: "exportError",
         error: err?.message || String(err),
       });
+    } finally {
+      if (pixso.currentPage?.id !== originalPage?.id) {
+        try {
+          pixso.currentPage = originalPage;
+        } catch {
+          // Ignore restore error
+        }
+      }
+      suppressPageChangeEvents = false;
     }
   }
 };

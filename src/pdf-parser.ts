@@ -105,6 +105,197 @@ function patchContext(ctx: any) {
     };
 }
 
+// Guard CanvasRenderingContext2D once so cached MockPath2D instances inside pdf.js
+// never break subsequent native 2D canvas renders (e.g. raster background or mode switch).
+let nativeCanvasPatched = false;
+const NativePath2D = typeof window !== "undefined" ? (window as any).Path2D : undefined;
+
+function ensureNativeCanvasMockPathCompat(): void {
+    if (nativeCanvasPatched || typeof CanvasRenderingContext2D === "undefined" || !NativePath2D) return;
+    nativeCanvasPatched = true;
+    const toNativePath = (p: any) => {
+        if (!p || !Array.isArray(p.__ops)) return p;
+        const np = new NativePath2D();
+        for (const [op, args] of p.__ops) {
+            if (typeof np[op] === "function") {
+                try { np[op](...args); } catch { /* ignore */ }
+            }
+        }
+        return np;
+    };
+    for (const fn of ["fill", "stroke", "clip"] as const) {
+        const orig = (CanvasRenderingContext2D.prototype as any)[fn];
+        if (typeof orig !== "function") continue;
+        (CanvasRenderingContext2D.prototype as any)[fn] = function (...args: any[]) {
+            if (args[0] && Array.isArray(args[0].__ops)) {
+                args[0] = toNativePath(args[0]);
+            }
+            return orig.apply(this, args);
+        };
+    }
+}
+
+interface CapturedTextColor {
+    x: number;
+    y: number;
+    color: string;
+}
+
+function cssColorToHex(raw: any): string | null {
+    if (!raw || typeof raw !== "string") return null;
+    const s = raw.trim();
+    if (s.startsWith("#")) {
+        if (s.length === 4) {
+            return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toUpperCase();
+        }
+        return s.slice(0, 7).toUpperCase();
+    }
+    const m = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (m) {
+        const r = Math.min(255, parseInt(m[1], 10)).toString(16).padStart(2, "0");
+        const g = Math.min(255, parseInt(m[2], 10)).toString(16).padStart(2, "0");
+        const b = Math.min(255, parseInt(m[3], 10)).toString(16).padStart(2, "0");
+        return `#${r}${g}${b}`.toUpperCase();
+    }
+    return null;
+}
+
+function lookupCapturedColor(
+    x: number,
+    y: number,
+    fontSize: number,
+    captured: CapturedTextColor[]
+): string | null {
+    if (!captured.length) return null;
+    let bestColor: string | null = null;
+    let bestDist = Infinity;
+    const maxDist = Math.max(28, fontSize * 2.5);
+    for (const c of captured) {
+        const dx = c.x - x;
+        const dy = c.y - (y + fontSize * 0.8);
+        const dist = Math.hypot(dx, dy);
+        if (dist < bestDist && dist <= maxDist) {
+            bestDist = dist;
+            bestColor = c.color;
+        }
+    }
+    return bestColor;
+}
+
+async function extractEditableTextElements(
+    page: any,
+    pageH: number,
+    capturedColors: CapturedTextColor[] = []
+): Promise<TextElement[]> {
+    const textContent = await page.getTextContent();
+    const rawItems: any[] = [];
+
+    for (const item of textContent.items) {
+        if (!("str" in item)) continue;
+
+        const str = item.str;
+        const tx = item.transform;
+        const fontSize = Math.round(Math.abs(tx[3]) || Math.abs(tx[0]) || 12);
+        const x = Math.round(tx[4]);
+        const y = Math.round(pageH - tx[5] - fontSize);
+        const w = Math.round(item.width || str.length * fontSize * 0.6);
+        const h = Math.round(fontSize * 1.4);
+
+        if (w < 2 || h < 2) continue;
+
+        const colorArr = (item as any).color as [number, number, number] | undefined;
+        let color = colorArr
+            ? `#${colorArr[0].toString(16).padStart(2, "0")}${colorArr[1].toString(16).padStart(2, "0")}${colorArr[2].toString(16).padStart(2, "0")}`
+            : "";
+        if (!color) {
+            color = lookupCapturedColor(x, y, fontSize, capturedColors) || "#000000";
+        }
+
+        let fontFamily: string | undefined = undefined;
+        let fontWeight = "400";
+        let fontStyle = "normal";
+        try {
+            const fontObj = await new Promise<any>(resolve => {
+                try {
+                    if (page.commonObjs.has(item.fontName)) page.commonObjs.get(item.fontName, resolve);
+                    else resolve(null);
+                } catch (_) { resolve(null); }
+            });
+            if (fontObj) {
+                const rawName: string = fontObj.name || fontObj.fallbackName || fontObj.loadedName || "";
+                if (rawName) {
+                    const parsed = parseFontInfo(rawName);
+                    fontFamily = parsed.family;
+                    fontWeight = parsed.weight;
+                    fontStyle = parsed.style;
+                }
+            }
+        } catch (_) {}
+
+        rawItems.push({ str, x, y, right: x + w, w, h, fontSize, fontFamily, fontWeight, fontStyle, color });
+    }
+
+    rawItems.sort((a, b) => {
+        if (Math.abs(a.y - b.y) > Math.min(a.fontSize, b.fontSize) * 0.5) {
+            return a.y - b.y;
+        }
+        return a.x - b.x;
+    });
+
+    const mergedItems: typeof rawItems = [];
+    let current: any = null;
+
+    for (const item of rawItems) {
+        if (!item.str.trim() && !current) continue;
+
+        if (
+            current &&
+            Math.abs(current.y - item.y) <= current.fontSize * 0.5 &&
+            (item.x - current.right) < current.fontSize * 0.8 &&
+            current.fontFamily === item.fontFamily &&
+            current.fontWeight === item.fontWeight &&
+            current.color === item.color
+        ) {
+            const dx = item.x - current.right;
+            if (dx > 0 && !current.str.endsWith(" ") && !item.str.startsWith(" ")) {
+                current.str += " ";
+            }
+            current.str += item.str;
+            current.right = Math.max(current.right, item.right);
+            current.w = current.right - current.x;
+        } else {
+            if (current && current.str.trim()) {
+                mergedItems.push(current);
+            }
+            current = { ...item };
+        }
+    }
+    if (current && current.str.trim()) mergedItems.push(current);
+
+    const out: TextElement[] = [];
+    let textIdx = 0;
+    for (const m of mergedItems) {
+        textIdx++;
+        out.push({
+            type: "text",
+            name: `Text ${textIdx}`,
+            x: m.x,
+            y: m.y,
+            width: Math.max(m.w + 4, 12),
+            height: m.h,
+            text: m.str,
+            fontSize: m.fontSize,
+            fontWeight: m.fontWeight ?? "400",
+            fontFamily: m.fontFamily,
+            bold: parseInt(m.fontWeight || "400", 10) >= 600,
+            italic: m.fontStyle === "italic",
+            color: m.color,
+            align: "left",
+        });
+    }
+    return out;
+}
+
 // Initialize pdf.js worker via inline Blob URL (works inside single-file plugin UI)
 let workerInitialized = false;
 function ensurePdfWorker(): void {
@@ -165,9 +356,11 @@ export async function parsePdf(
     password?: string,
     textAsCurves?: boolean,
     withBackground?: boolean,
+    overlayText: boolean = false,
 ): Promise<SlideData[]> {
     const log = onProgress || (() => {});
     ensurePdfWorker();
+    ensureNativeCanvasMockPathCompat();
 
     log("Loading PDF…");
     // IMPORTANT: pdf.js transfers the ArrayBuffer to its Web Worker, which detaches
@@ -236,117 +429,13 @@ export async function parsePdf(
                 mimeType: "image/jpeg",
             } as ImageElement);
 
-            try {
-                const textContent = await page.getTextContent();
-                const rawItems: any[] = [];
-
-                for (const item of textContent.items) {
-                    if (!("str" in item)) continue;
-
-                    const str = item.str;
-                    const tx = item.transform;
-                    const fontSize = Math.round(Math.abs(tx[3]) || 12);
-                    const x = Math.round(tx[4]);
-                    const y = Math.round(pageH - tx[5] - fontSize);
-                    const w = Math.round(item.width || str.length * fontSize * 0.6);
-                    const h = Math.round(fontSize * 1.4);
-
-                    if (w < 2 || h < 2) continue;
-
-                    // Extract native text color from pdf.js TextItem.color [R, G, B] (0-255)
-                    const colorArr = (item as any).color as [number, number, number] | undefined;
-                    const color = colorArr
-                        ? `#${colorArr[0].toString(16).padStart(2, "0")}${colorArr[1].toString(16).padStart(2, "0")}${colorArr[2].toString(16).padStart(2, "0")}`
-                        : "#000000";
-
-                    let fontFamily: string | undefined = undefined;
-                    let fontWeight = '400';
-                    let fontStyle = 'normal';
-                    try {
-                        const fontObj = await new Promise<any>(resolve => {
-                            try {
-                                if (page.commonObjs.has(item.fontName)) page.commonObjs.get(item.fontName, resolve);
-                                else resolve(null);
-                            } catch (_) { resolve(null); }
-                        });
-                        if (fontObj) {
-                            const rawName: string = fontObj.name || fontObj.fallbackName || fontObj.loadedName || '';
-                            if (rawName) {
-                                const parsed = parseFontInfo(rawName);
-                                fontFamily = parsed.family;
-                                fontWeight = parsed.weight;
-                                fontStyle  = parsed.style;
-                            }
-                        }
-                    } catch (_) {}
-
-                    rawItems.push({ str, x, y, right: x + w, w, h, fontSize, fontFamily, fontWeight, fontStyle, color });
+            if (overlayText) {
+                try {
+                    const textEls = await extractEditableTextElements(page, pageH);
+                    elements.push(...textEls);
+                } catch (err) {
+                    console.warn(`[pixso-io] Editable text extraction failed for page ${i}:`, err);
                 }
-
-                // Sorting to group lines together safely
-                rawItems.sort((a, b) => {
-                    // Lines separated by at least half font size are distinct
-                    if (Math.abs(a.y - b.y) > Math.min(a.fontSize, b.fontSize) * 0.5) {
-                        return a.y - b.y;
-                    }
-                    return a.x - b.x;
-                });
-
-                const mergedItems: typeof rawItems = [];
-                let current: any = null;
-
-                for (const item of rawItems) {
-                    if (!item.str.trim() && !current) continue;
-
-                    // Group items on the same line if styling matches and they are reasonably close
-                    if (current && 
-                        Math.abs(current.y - item.y) <= current.fontSize * 0.5 && 
-                        // FIX: reduced from 2.5x to 0.8x to avoid merging text from separate columns
-                        // 0.8x = ~1 typical character width, sufficient for word gaps, rejects column gaps
-                        (item.x - current.right) < current.fontSize * 0.8 &&
-                        current.fontFamily === item.fontFamily &&
-                        current.fontWeight === item.fontWeight &&
-                        current.color === item.color
-                    ) {
-                        const dx = item.x - current.right;
-                        // FIX 2: inject space for ANY positive gap between adjacent text runs.
-                        // Previous threshold (>0.25 fontSize) was too high — small inter-word
-                        // gaps (e.g. 1–3 px) were silently dropped, producing run-together words.
-                        if (dx > 0 && !current.str.endsWith(" ") && !item.str.startsWith(" ")) {
-                            current.str += " ";
-                        }
-                        current.str += item.str;
-                        current.right = Math.max(current.right, item.right);
-                        current.w = current.right - current.x;
-                    } else {
-                        if (current && current.str.trim()) {
-                            mergedItems.push(current);
-                        }
-                        current = { ...item };
-                    }
-                }
-                if (current && current.str.trim()) mergedItems.push(current);
-
-                let textIdx = 0;
-                for (const m of mergedItems) {
-                    textIdx++;
-                    elements.push({
-                        type: "text",
-                        name: `Text ${textIdx}`,
-                        x: m.x,
-                        y: m.y,
-                        width: m.w,
-                        height: m.h,
-                        text: m.str,
-                        fontSize: m.fontSize,
-                        fontWeight: m.fontWeight ?? '400',
-                        fontFamily: m.fontFamily,
-                        color: m.color,
-                        align: "left",
-                    } as TextElement);
-                }
-            } catch (err) {
-                console.warn(`[pixso-io] Editable text extraction failed for page ${i}:`, err);
             }
             
             canvas.width = 0;
@@ -443,16 +532,33 @@ export async function parsePdf(
                     }
                 } catch (_) {}
 
-                // ── Manual CTM tracking for drawImage placement ───────────────────────
-                // C2S.getTransform() is missing in v1.x. We shadow save/restore/transform/
-                // setTransform to maintain our own CTM stack.
-                // WORKAROUND: no public getTransform API in canvas2svg v1.x.
+                // Safe __parseFont override: canvas2svg's built-in regex fails on pdf.js
+                // internal font names containing digits/underscores (e.g. '1px "g_d0_f1"').
+                (ctx as any).__parseFont = function () {
+                    const raw = String(this.font || "12px sans-serif").trim();
+                    const m = raw.match(
+                        /^(?:(italic|oblique)\s+)?(?:(small-caps)\s+)?(?:(bold|bolder|lighter|[1-9]00)\s+)?([.\d]+(?:px|pt|em|rem|%))(?:\s*\/[^\s]+)?\s+(.+)$/i
+                    );
+                    return {
+                        style: (m && m[1]) || "normal",
+                        decoration: this.__fontUnderline === "underline" ? "underline" : ((m && m[2]) || "normal"),
+                        weight: (m && m[3]) || "normal",
+                        size: (m && m[4]) || "12px",
+                        family: m && m[5] ? m[5].replace(/^['"]+|['"]+$/g, "") : "sans-serif",
+                        href: this.__fontHref || null,
+                    };
+                };
+
+                // ── Manual CTM tracking for drawImage & fillText color capture ───────
                 let _ctmStack: number[][] = [];
                 let _ctm = [1, 0, 0, 1, 0, 0]; // [a, b, c, d, e, f]
-                const _C2S_save    = (ctx as any).save.bind(ctx);
-                const _C2S_restore = (ctx as any).restore.bind(ctx);
-                const _C2S_xform   = (ctx as any).transform.bind(ctx);
+                const _C2S_save     = (ctx as any).save.bind(ctx);
+                const _C2S_restore  = (ctx as any).restore.bind(ctx);
+                const _C2S_xform    = (ctx as any).transform.bind(ctx);
                 const _C2S_setxform = (ctx as any).setTransform.bind(ctx);
+                const _C2S_translate = (ctx as any).translate.bind(ctx);
+                const _C2S_scale     = (ctx as any).scale.bind(ctx);
+                const _C2S_rotate    = (ctx as any).rotate.bind(ctx);
                 function _multiplyCtm(a:number,b:number,c:number,d:number,e:number,f:number) {
                     const [pa,pb,pc,pd,pe,pf] = _ctm;
                     _ctm = [
@@ -471,7 +577,35 @@ export async function parsePdf(
                     _ctm = [a,b,c,d,e,f];
                     return _C2S_setxform(a,b,c,d,e,f);
                 };
+                (ctx as any).translate = function(tx: number, ty: number) {
+                    _multiplyCtm(1, 0, 0, 1, tx, ty);
+                    return _C2S_translate(tx, ty);
+                };
+                (ctx as any).scale = function(sx: number, sy: number) {
+                    _multiplyCtm(sx, 0, 0, sy, 0, 0);
+                    return _C2S_scale(sx, sy);
+                };
+                (ctx as any).rotate = function(rad: number) {
+                    const cos = Math.cos(rad);
+                    const sin = Math.sin(rad);
+                    _multiplyCtm(cos, sin, -sin, cos, 0, 0);
+                    return _C2S_rotate(rad);
+                };
                 (ctx as any).getTransform = () => ({ a:_ctm[0], b:_ctm[1], c:_ctm[2], d:_ctm[3], e:_ctm[4], f:_ctm[5] });
+
+                // Suppress per-glyph 1px SVG <text> nodes (which collapse in SVG importers)
+                // and instead capture exact fillStyle colors so we overlay clean editable text.
+                const capturedTextColors: CapturedTextColor[] = [];
+                (ctx as any).fillText = function (_text: string, x = 0, y = 0) {
+                    const hex = cssColorToHex((ctx as any).fillStyle);
+                    if (hex) {
+                        const t = (ctx as any).getTransform();
+                        const px = (t.a * x + t.c * y + t.e) / VECTOR_SCALE;
+                        const py = (t.b * x + t.d * y + t.f) / VECTOR_SCALE;
+                        capturedTextColors.push({ x: px, y: py, color: hex });
+                    }
+                };
+                (ctx as any).strokeText = () => {};
 
                 // ── Raster XObject extraction ────────────────────────────────────────
                 // pdf.js renders embedded images by calling ctx.drawImage(HTMLCanvasElement, ...)
@@ -562,6 +696,12 @@ export async function parsePdf(
                 } catch (_) {}
 
                 patchContext(ctx);
+                if (!(ctx as any).canvas) {
+                    (ctx as any).canvas = { width: svgW, height: svgH, style: {} };
+                }
+                if (typeof (ctx as any).canvas.getContext !== 'function') {
+                    (ctx as any).canvas.getContext = () => ctx;
+                }
                 const originalPath2D = (window as any).Path2D;
                 (window as any).Path2D = MockPath2D;
 
@@ -571,6 +711,7 @@ export async function parsePdf(
                         canvasContext: ctx as any,
                         canvas: (ctx as any).canvas,
                         viewport: renderViewport,
+                        background: "rgba(0,0,0,0)",
                     }).promise;
                 } finally {
                     (window as any).Path2D = originalPath2D;
@@ -622,6 +763,14 @@ export async function parsePdf(
                         dataUrl: ei.dataUrl,
                         mimeType: "image/png",
                     } as any);
+                }
+
+                // Overlay clean grouped editable text layers with exact PDF colors
+                try {
+                    const textEls = await extractEditableTextElements(page, pageH, capturedTextColors);
+                    elements.push(...textEls);
+                } catch (textErr) {
+                    console.warn(`[pixso-io] Vector mode text extraction failed for page ${i}:`, textErr);
                 }
 
             } catch (err) {

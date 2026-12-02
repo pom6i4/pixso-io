@@ -7,6 +7,7 @@
 import type {
   ConnectorElement,
   EllipseElement,
+  FontSubstitution,
   GlowEffect,
   GradientFill,
   GroupElement,
@@ -267,6 +268,15 @@ const GENERIC_FONT_MAP: Record<string, string> = {
   "courier new": "JetBrains Mono",
 };
 
+function recordFontSubstitution(requested: string, used: string): void {
+  if (!activeSession) return;
+  const reqLower = requested.trim().toLowerCase();
+  const usedLower = used.trim().toLowerCase();
+  if (!reqLower || reqLower === usedLower) return;
+  if (GENERIC_FONT_MAP[reqLower]) return;
+  activeSession.substitutedFonts.set(requested.trim(), used.trim());
+}
+
 async function resolvePixsoFont(
   requestedFamily?: string,
   bold?: boolean,
@@ -281,7 +291,10 @@ async function resolvePixsoFont(
   const styles = desiredStyles(bold, italic, fontWeight);
   const cacheKey = `${cleanFamily}|${styles[0]}`;
   const cached = fontCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    recordFontSubstitution(rawFamily, cached.family);
+    return cached;
+  }
 
   const familiesToTry = [cleanFamily];
   if (cleanFamily.toLowerCase() !== "inter") {
@@ -295,6 +308,7 @@ async function resolvePixsoFont(
         await pixso.loadFontAsync({ family: fam, style });
         const resolved = { family: fam, style };
         fontCache.set(cacheKey, resolved);
+        recordFontSubstitution(rawFamily, resolved.family);
         return resolved;
       } catch {
         // Try next style/family
@@ -310,6 +324,7 @@ async function resolvePixsoFont(
     // Ignore
   }
   fontCache.set(cacheKey, fallback);
+  recordFontSubstitution(rawFamily, fallback.family);
   return fallback;
 }
 
@@ -322,6 +337,7 @@ interface ImportSession {
   slideHeight: number;
   sourceName: string;
   createdFrames: any[];
+  substitutedFonts: Map<string, string>;
 }
 
 let activeSession: ImportSession | null = null;
@@ -356,12 +372,16 @@ export function beginImportSession(
     slideHeight: Math.max(100, slideHeight || 720),
     sourceName: sourceName || "Imported",
     createdFrames: [],
+    substitutedFonts: new Map(),
   };
 }
 
-export function finishImportSession(): void {
-  if (!activeSession) return;
+export function finishImportSession(): FontSubstitution[] {
+  if (!activeSession) return [];
   const frames = activeSession.createdFrames;
+  const subs: FontSubstitution[] = Array.from(
+    activeSession.substitutedFonts.entries()
+  ).map(([requested, used]) => ({ requested, used }));
   if (frames.length > 0) {
     try {
       pixso.currentPage.selection = frames;
@@ -371,6 +391,7 @@ export function finishImportSession(): void {
     }
   }
   activeSession = null;
+  return subs;
 }
 
 // ─── Element Builders ───────────────────────────────────────────────────────
@@ -760,10 +781,32 @@ export async function importSingleSlide(
     beginImportSession(slide.width, slide.height, "Imported");
   }
   const session = activeSession!;
-  const scale = options.scale || 1;
+  const baseScale = options.scale || 1;
   const spacing = options.slideSpacing ?? 80;
-  const frameW = Math.max(10, Math.round(slide.width * scale));
-  const frameH = Math.max(10, Math.round(slide.height * scale));
+
+  let frameW = Math.max(10, Math.round(slide.width * baseScale));
+  let frameH = Math.max(10, Math.round(slide.height * baseScale));
+  let scale = baseScale;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (options.boardSize && options.boardSize !== "original") {
+    const m = options.boardSize.match(/^(\d+)x(\d+)$/i);
+    if (m) {
+      const targetW = parseInt(m[1], 10);
+      const targetH = parseInt(m[2], 10);
+      if (targetW >= 100 && targetH >= 100) {
+        frameW = targetW;
+        frameH = targetH;
+        scale = Math.min(
+          targetW / Math.max(1, slide.width),
+          targetH / Math.max(1, slide.height)
+        );
+        offsetX = Math.round((targetW - slide.width * scale) / 2);
+        offsetY = Math.round((targetH - slide.height * scale) / 2);
+      }
+    }
+  }
 
   // Compute grid/row/column position
   let fx = session.startX;
@@ -818,13 +861,25 @@ export async function importSingleSlide(
       scale
     );
     if (bgNode) {
+      if (offsetX || offsetY) {
+        bgNode.x += offsetX;
+        bgNode.y += offsetY;
+      }
       frame.appendChild(bgNode);
       elementCount++;
     }
   }
 
   for (const el of slide.elements || []) {
+    const beforeLen = frame.children?.length || 0;
     elementCount += await appendElementToParent(frame, el, scale);
+    if (offsetX || offsetY) {
+      const afterLen = frame.children?.length || 0;
+      for (let k = beforeLen; k < afterLen; k++) {
+        frame.children[k].x += offsetX;
+        frame.children[k].y += offsetY;
+      }
+    }
   }
 
   return elementCount;

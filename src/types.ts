@@ -3,12 +3,15 @@
  */
 
 export type ExportMode = "editable" | "hybrid" | "visual";
+export type ExportScope = "currentPage" | "allPages";
 export type SortOrder = "reading" | "canvas" | "name";
 export type SlideSizePreset = "original" | "16x9" | "4x3";
 
 export interface ExportOptions {
-  /** Frame IDs selected by the user (in desired order or sorted by sortOrder) */
+  /** Frame IDs selected by the user */
   frameIds: string[];
+  /** Export scope: active page or all pages in document */
+  scope?: ExportScope;
   /** Output .pptx filename (without or with .pptx) */
   fileName: string;
   /**
@@ -31,8 +34,14 @@ export interface ImportOptions {
   createFrames: boolean; // wrap each slide in a Pixso Frame
   scale: number; // 1.0 = original size
   textAsCurves?: boolean; // PDF vector curves mode
+  overlayText?: boolean; // PDF raster mode: overlay editable text layers on top of raster
   withBackground?: boolean; // PDF vector mode: include raster background layer
-  boardSize?: string; // "original" or "1920x1080" etc.
+  boardSize?: string; // "original" | "1920x1080" | "1280x720"
+}
+
+export interface FontSubstitution {
+  requested: string;
+  used: string;
 }
 
 export interface FrameCandidate {
@@ -44,6 +53,8 @@ export interface FrameCandidate {
   x: number;
   y: number;
   selected: boolean;
+  pageId?: string;
+  pageName?: string;
 }
 
 export interface ShadowEffect {
@@ -204,8 +215,8 @@ export interface SlideData {
 
 /** Messages sent from UI iframe -> QuickJS sandbox */
 export type UIMessage =
-  | { kind: "ready" }
-  | { kind: "refreshFrames" }
+  | { kind: "ready"; scope?: ExportScope }
+  | { kind: "refreshFrames"; scope?: ExportScope }
   | { kind: "startExport"; options: ExportOptions }
   | {
       kind: "startImport";
@@ -222,7 +233,7 @@ export type UIMessage =
       totalSlides: number;
       options: ImportOptions;
     }
-  | { kind: "finishImport"; slideCount: number; elementCount: number }
+  | { kind: "finishImport"; slideCount: number; elementCount: number; cancelled?: boolean }
   | { kind: "notify"; message: string; error?: boolean }
   | { kind: "close" };
 
@@ -231,6 +242,8 @@ export type PluginMessage =
   | {
       kind: "framesList";
       pageName: string;
+      pageCount: number;
+      scope: ExportScope;
       fileName: string;
       frames: FrameCandidate[];
       selectionIds: string[];
@@ -258,4 +271,11 @@ export type PluginMessage =
       elementCount: number;
       success: boolean;
       error?: string;
+    }
+  | {
+      kind: "importSummary";
+      slideCount: number;
+      elementCount: number;
+      cancelled?: boolean;
+      substitutedFonts: FontSubstitution[];
     };

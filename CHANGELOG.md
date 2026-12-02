@@ -5,6 +5,15 @@ All notable changes to **Pixso IO** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- Native **Light / Dark theme synchronization** with Pixso editor tokens (`#__pixso_theme_token__` / `--color-bg-canvas` + `MutationObserver`).
+- **Multi-page Export (`Current Page` / `All Pages`)**: export slides across all pages of a Pixso document in a single `.pptx`, with page grouping headers in the frame selector and automatic `currentpagechange` sync.
+- **PDF Raster text-overlay toggle**: clean `2x` raster import by default without text doubling, plus optional `Overlay editable text layers` toggle and full `Vector Curves (SVG)` mode.
+- **Import target frame size** (`Original` / `1920×1080` / `1280×720`), **Cancel** button for long multi-slide imports, password visibility toggle, and post-import **substituted fonts summary**.
+- Store publishing assets (`assets/icon-128.png` and `assets/cover-16x9.png`).
+
 ## [0.2.0] - 2026-12-02
 
 ### Added

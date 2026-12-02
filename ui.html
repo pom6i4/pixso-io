@@ -43,8 +43,16 @@
         <div id="panel-export" class="tab-panel" role="tabpanel">
           <section class="section">
             <div class="section-head">
-              <span class="section-title">Frames <span id="frame-counter" class="badge">0</span></span>
+              <div class="scope-switch" role="group" aria-label="Export scope">
+                <button id="scope-current" class="scope-btn is-active" type="button" data-scope="currentPage">
+                  Current Page
+                </button>
+                <button id="scope-all" class="scope-btn" type="button" data-scope="allPages">
+                  All Pages
+                </button>
+              </div>
               <div class="section-actions">
+                <span id="frame-counter" class="badge">0/0</span>
                 <button id="btn-select-all" class="link-btn" type="button">All</button>
                 <span class="sep">·</span>
                 <button id="btn-select-none" class="link-btn" type="button">None</button>
@@ -146,7 +154,15 @@
               <span class="section-title">Password Required</span>
             </div>
             <div class="password-row">
-              <input id="import-password" type="password" placeholder="Enter file password…" autocomplete="off" />
+              <div class="password-input-wrap">
+                <input id="import-password" type="password" placeholder="Enter file password…" autocomplete="off" />
+                <button id="btn-toggle-pwd" class="eye-btn" type="button" title="Show or hide password" aria-label="Toggle password visibility">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                    <circle cx="12" cy="12" r="3"></circle>
+                  </svg>
+                </button>
+              </div>
               <button id="btn-unlock" class="secondary-btn" type="button">Unlock</button>
             </div>
           </section>
@@ -159,15 +175,19 @@
             <div class="pdf-mode-grid" role="radiogroup" aria-label="PDF import mode">
               <label class="mode-card is-active" data-pdf-mode="raster">
                 <input type="radio" name="pdf-mode" value="raster" checked />
-                <span class="mode-name">Raster + Text</span>
-                <span class="mode-desc">2x page render + editable text</span>
+                <span class="mode-name">Raster (2x)</span>
+                <span class="mode-desc">Sharp page render + optional text</span>
               </label>
               <label class="mode-card" data-pdf-mode="vector">
                 <input type="radio" name="pdf-mode" value="vector" />
                 <span class="mode-name">Vector Curves</span>
-                <span class="mode-desc">SVG paths + extracted images</span>
+                <span class="mode-desc">Editable SVG paths + images</span>
               </label>
             </div>
+            <label id="pdf-text-row" class="checkbox-row">
+              <input id="pdf-overlay-text" type="checkbox" />
+              <span>Overlay editable text layers on top of raster</span>
+            </label>
             <label id="pdf-bg-row" class="checkbox-row hidden">
               <input id="pdf-with-bg" type="checkbox" checked />
               <span>Include raster background layer under vectors</span>
@@ -178,7 +198,7 @@
             <div class="section-head">
               <span class="section-title">Canvas Layout</span>
             </div>
-            <div class="options-row">
+            <div class="options-row-2">
               <div class="field">
                 <label for="import-layout">Arrangement</label>
                 <select id="import-layout">
@@ -187,6 +207,16 @@
                   <option value="vertical">Vertical Column</option>
                 </select>
               </div>
+              <div class="field">
+                <label for="import-board-size">Frame Size</label>
+                <select id="import-board-size">
+                  <option value="original" selected>Original</option>
+                  <option value="1920x1080">1920 × 1080</option>
+                  <option value="1280x720">1280 × 720</option>
+                </select>
+              </div>
+            </div>
+            <div class="options-row-2">
               <div class="field">
                 <label for="import-spacing">Gap (px)</label>
                 <input id="import-spacing" type="number" min="0" max="1000" step="10" value="80" />
@@ -201,6 +231,9 @@
               </div>
             </div>
           </section>
+
+          <!-- Font substitution report -->
+          <section id="font-notice" class="font-notice hidden" aria-live="polite"></section>
         </div>
 
         <!-- Shared Progress / Status -->
@@ -219,9 +252,14 @@
         <button id="btn-export" class="primary-btn" type="button" disabled>
           Export .pptx
         </button>
-        <button id="btn-import" class="primary-btn hidden" type="button" disabled>
-          Import to Pixso
-        </button>
+        <div id="import-actions" class="footer-actions hidden">
+          <button id="btn-import" class="primary-btn" type="button" disabled>
+            Import to Pixso
+          </button>
+          <button id="btn-cancel-import" class="danger-btn hidden" type="button">
+            Cancel
+          </button>
+        </div>
       </footer>
     </div>
     <script type="module" src="/src/main.ts"></script>

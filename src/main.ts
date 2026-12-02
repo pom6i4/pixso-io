@@ -2,8 +2,9 @@
  * main.ts — UI iframe controller for Pixso IO.
  *
  * Bridges Pixso QuickJS sandbox <-> browser iframe via postMessage for:
- *  1) Export: Pixso frames -> editable .pptx (PptxGenJS)
+ *  1) Export: Pixso frames (Current Page or All Pages) -> editable .pptx (PptxGenJS)
  *  2) Import: .pptx / .pdf -> editable Pixso frames (progressive per-slide stream)
+ *  3) Native Light/Dark theme synchronization with Pixso editor tokens
  */
 
 import "./ui.css";
@@ -14,6 +15,8 @@ import { decryptOffice, isOLE2 } from "./office-crypto";
 import type {
   ExportMode,
   ExportOptions,
+  ExportScope,
+  FontSubstitution,
   FrameCandidate,
   ImportOptions,
   PluginMessage,
@@ -22,6 +25,54 @@ import type {
   SortOrder,
   UIMessage,
 } from "./types";
+
+// ─── Native Pixso Theme Sync ────────────────────────────────────────────────
+
+function syncPixsoTheme(): void {
+  const styles = getComputedStyle(document.documentElement);
+  const canvasBg = styles.getPropertyValue("--color-bg-canvas").trim().toLowerCase();
+  const popoverBg = styles.getPropertyValue("--color-bg-popover").trim().toLowerCase();
+
+  let isDark: boolean | null = null;
+  const probe = canvasBg || popoverBg;
+  if (probe) {
+    if (
+      probe === "#1a1a1a" ||
+      probe === "#262626" ||
+      probe === "#1e1e1e" ||
+      probe.startsWith("rgb(26") ||
+      probe.startsWith("rgb(38") ||
+      probe.startsWith("rgb(30")
+    ) {
+      isDark = true;
+    } else if (
+      probe === "#e6e6e6" ||
+      probe === "#ffffff" ||
+      probe === "#fff" ||
+      probe.startsWith("rgb(230") ||
+      probe.startsWith("rgb(255")
+    ) {
+      isDark = false;
+    }
+  }
+
+  if (isDark === null) {
+    isDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+  }
+
+  document.documentElement.dataset.theme = isDark ? "dark" : "light";
+}
+
+syncPixsoTheme();
+try {
+  new MutationObserver(syncPixsoTheme).observe(document.head, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+} catch {
+  // Ignore if MutationObserver unavailable
+}
 
 // ─── DOM Elements ───────────────────────────────────────────────────────────
 
@@ -33,6 +84,8 @@ const panelExportEl = document.getElementById("panel-export") as HTMLDivElement;
 const panelImportEl = document.getElementById("panel-import") as HTMLDivElement;
 
 // Export DOM
+const scopeCurrentBtn = document.getElementById("scope-current") as HTMLButtonElement;
+const scopeAllBtn = document.getElementById("scope-all") as HTMLButtonElement;
 const frameCounterEl = document.getElementById("frame-counter") as HTMLSpanElement;
 const framesListEl = document.getElementById("frames-list") as HTMLDivElement;
 const btnSelectAll = document.getElementById("btn-select-all") as HTMLButtonElement;
@@ -55,17 +108,24 @@ const fileSummaryNameEl = document.getElementById("file-summary-name") as HTMLDi
 const fileSummaryMetaEl = document.getElementById("file-summary-meta") as HTMLDivElement;
 const passwordSectionEl = document.getElementById("password-section") as HTMLElement;
 const importPasswordEl = document.getElementById("import-password") as HTMLInputElement;
+const btnTogglePwd = document.getElementById("btn-toggle-pwd") as HTMLButtonElement;
 const btnUnlock = document.getElementById("btn-unlock") as HTMLButtonElement;
 const pdfOptionsSectionEl = document.getElementById("pdf-options-section") as HTMLElement;
 const pdfModeCards = Array.from(
   document.querySelectorAll<HTMLLabelElement>("#pdf-options-section .mode-card")
 );
+const pdfTextRowEl = document.getElementById("pdf-text-row") as HTMLLabelElement;
+const pdfOverlayTextEl = document.getElementById("pdf-overlay-text") as HTMLInputElement;
 const pdfBgRowEl = document.getElementById("pdf-bg-row") as HTMLLabelElement;
 const pdfWithBgEl = document.getElementById("pdf-with-bg") as HTMLInputElement;
 const importLayoutEl = document.getElementById("import-layout") as HTMLSelectElement;
+const importBoardSizeEl = document.getElementById("import-board-size") as HTMLSelectElement;
 const importSpacingEl = document.getElementById("import-spacing") as HTMLInputElement;
 const importScaleEl = document.getElementById("import-scale") as HTMLSelectElement;
+const fontNoticeEl = document.getElementById("font-notice") as HTMLElement;
+const importActionsEl = document.getElementById("import-actions") as HTMLDivElement;
 const btnImport = document.getElementById("btn-import") as HTMLButtonElement;
+const btnCancelImport = document.getElementById("btn-cancel-import") as HTMLButtonElement;
 
 // Shared status DOM
 const statusBoxEl = document.getElementById("status-box") as HTMLElement;
@@ -76,6 +136,7 @@ const progressBarEl = document.getElementById("progress-bar") as HTMLDivElement;
 // ─── State ──────────────────────────────────────────────────────────────────
 
 let activeTab: "export" | "import" = "export";
+let exportScope: ExportScope = "currentPage";
 let frames: FrameCandidate[] = [];
 const selectedIds = new Set<string>();
 let userEditedFileName = false;
@@ -93,6 +154,7 @@ let importQueueSlides: SlideData[] = [];
 let importQueueOptions: ImportOptions | null = null;
 let importQueueIdx = 0;
 let importTotalElements = 0;
+let cancelRequested = false;
 
 // ─── Messaging Bridge ───────────────────────────────────────────────────────
 
@@ -122,7 +184,22 @@ function hideStatus(): void {
   statusBoxEl.classList.add("hidden");
 }
 
-// ─── Tabs ───────────────────────────────────────────────────────────────────
+function renderFontNotice(subs: FontSubstitution[]): void {
+  if (!subs || subs.length === 0) {
+    fontNoticeEl.classList.add("hidden");
+    fontNoticeEl.textContent = "";
+    return;
+  }
+  const summary = subs
+    .slice(0, 6)
+    .map((s) => `${s.requested} → ${s.used}`)
+    .join(", ");
+  const extra = subs.length > 6 ? ` (+${subs.length - 6} more)` : "";
+  fontNoticeEl.textContent = `Substituted unavailable fonts: ${summary}${extra}`;
+  fontNoticeEl.classList.remove("hidden");
+}
+
+// ─── Tabs & Scope ───────────────────────────────────────────────────────────
 
 function setActiveTab(tab: "export" | "import"): void {
   activeTab = tab;
@@ -135,7 +212,14 @@ function setActiveTab(tab: "export" | "import"): void {
   panelExportEl.classList.toggle("hidden", !isExport);
   panelImportEl.classList.toggle("hidden", isExport);
   btnExport.classList.toggle("hidden", !isExport);
-  btnImport.classList.toggle("hidden", isExport);
+  importActionsEl.classList.toggle("hidden", isExport);
+}
+
+function setExportScope(scope: ExportScope): void {
+  exportScope = scope;
+  scopeCurrentBtn.classList.toggle("is-active", scope === "currentPage");
+  scopeAllBtn.classList.toggle("is-active", scope === "allPages");
+  postToPlugin({ kind: "refreshFrames", scope });
 }
 
 // ─── Export UI Helpers ──────────────────────────────────────────────────────
@@ -174,13 +258,27 @@ function renderFramesList(): void {
   if (frames.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "No top-level frames found on this page.";
+    empty.textContent =
+      exportScope === "allPages"
+        ? "No top-level frames found in this document."
+        : "No top-level frames found on this page.";
     framesListEl.appendChild(empty);
     updateExportButton();
     return;
   }
 
+  let lastPageId: string | undefined;
+  const showPageHeaders = exportScope === "allPages";
+
   for (const frame of frames) {
+    if (showPageHeaders && frame.pageId && frame.pageId !== lastPageId) {
+      lastPageId = frame.pageId;
+      const hdr = document.createElement("div");
+      hdr.className = "page-group-header";
+      hdr.textContent = frame.pageName || "Page";
+      framesListEl.appendChild(hdr);
+    }
+
     const label = document.createElement("label");
     label.className = "frame-item";
     label.setAttribute("role", "listitem");
@@ -238,12 +336,17 @@ function syncPdfModeCards(): void {
   for (const card of pdfModeCards) {
     card.classList.toggle("is-active", card.dataset.pdfMode === mode);
   }
+  pdfTextRowEl.classList.toggle("hidden", mode !== "raster");
   pdfBgRowEl.classList.toggle("hidden", mode !== "vector");
 }
 
 function updateImportButton(): void {
   const n = parsedSlides.length;
   btnImport.disabled = isBusy || n === 0;
+  btnCancelImport.classList.toggle(
+    "hidden",
+    !(isBusy && activeTab === "import" && importQueueSlides.length > 0)
+  );
   if (isBusy && activeTab === "import") {
     btnImport.textContent = "Importing…";
   } else if (n === 0) {
@@ -268,6 +371,7 @@ function clearLoadedFile(): void {
   fileSummaryEl.classList.add("hidden");
   passwordSectionEl.classList.add("hidden");
   pdfOptionsSectionEl.classList.add("hidden");
+  renderFontNotice([]);
   hideStatus();
   updateImportButton();
 }
@@ -276,6 +380,7 @@ async function parseLoadedFile(password?: string): Promise<void> {
   if (!loadedFileBuffer || !loadedFileExt) return;
   isBusy = true;
   parsedSlides = [];
+  renderFontNotice([]);
   updateImportButton();
   passwordSectionEl.classList.add("hidden");
 
@@ -310,13 +415,15 @@ async function parseLoadedFile(password?: string): Promise<void> {
     } else if (loadedFileExt === "pdf") {
       const textAsCurves = getSelectedPdfMode() === "vector";
       const withBg = pdfWithBgEl.checked;
+      const overlayText = pdfOverlayTextEl.checked;
       setStatus("Parsing .pdf pages…", { pct: 25, state: "normal" });
       parsedSlides = await parsePdf(
         loadedFileBuffer,
         (m) => setStatus(m, { pct: 65, state: "normal" }),
         password || undefined,
         textAsCurves,
-        withBg
+        withBg,
+        overlayText
       );
     }
 
@@ -339,10 +446,7 @@ async function parseLoadedFile(password?: string): Promise<void> {
     );
   } catch (err: any) {
     const msg = err?.message || String(err);
-    if (
-      err?.name === "PasswordException" ||
-      /password/i.test(msg)
-    ) {
+    if (err?.name === "PasswordException" || /password/i.test(msg)) {
       passwordSectionEl.classList.remove("hidden");
       setStatus("Password required or incorrect — please try again", {
         pct: 0,
@@ -379,17 +483,28 @@ async function handleSelectedFile(file: File): Promise<void> {
 }
 
 function sendNextImportSlide(): void {
-  if (!importQueueOptions || importQueueIdx >= importQueueSlides.length) {
-    const totalSlides = importQueueSlides.length;
+  if (
+    cancelRequested ||
+    !importQueueOptions ||
+    importQueueIdx >= importQueueSlides.length
+  ) {
+    const importedCount = importQueueIdx;
     const totalEls = importTotalElements;
+    const wasCancelled = cancelRequested;
+    importQueueSlides = [];
+    cancelRequested = false;
+
     postToPlugin({
       kind: "finishImport",
-      slideCount: totalSlides,
+      slideCount: importedCount,
       elementCount: totalEls,
+      cancelled: wasCancelled,
     });
     setStatus(
-      `Imported ${totalSlides} slide(s) (${totalEls} elements)`,
-      { pct: 100, state: "success" }
+      wasCancelled
+        ? `Cancelled — imported ${importedCount} slide(s) (${totalEls} elements)`
+        : `Imported ${importedCount} slide(s) (${totalEls} elements)`,
+      { pct: 100, state: wasCancelled ? "normal" : "success" }
     );
     isBusy = false;
     updateImportButton();
@@ -425,7 +540,16 @@ window.addEventListener("message", async (event: MessageEvent) => {
   switch (msg.kind) {
     case "framesList": {
       frames = msg.frames || [];
-      pageMetaEl.textContent = `${msg.pageName || "Page"} · ${frames.length} frame(s)`;
+      exportScope = msg.scope || exportScope;
+      scopeCurrentBtn.classList.toggle("is-active", exportScope === "currentPage");
+      scopeAllBtn.classList.toggle("is-active", exportScope === "allPages");
+      scopeAllBtn.textContent =
+        msg.pageCount > 1 ? `All Pages (${msg.pageCount})` : "All Pages";
+
+      pageMetaEl.textContent =
+        exportScope === "allPages"
+          ? `${msg.pageCount} page(s) · ${frames.length} frame(s)`
+          : `${msg.pageName || "Page"} · ${frames.length} frame(s)`;
 
       if (!userEditedFileName && msg.fileName) {
         fileNameEl.value = sanitizeFileName(msg.fileName);
@@ -433,7 +557,10 @@ window.addEventListener("message", async (event: MessageEvent) => {
 
       selectedIds.clear();
       const canvasSelected = frames.filter((f) => f.selected);
-      const defaults = canvasSelected.length > 0 ? canvasSelected : frames;
+      const defaults =
+        exportScope === "currentPage" && canvasSelected.length > 0
+          ? canvasSelected
+          : frames;
       for (const f of defaults) {
         selectedIds.add(f.id);
       }
@@ -494,6 +621,7 @@ window.addEventListener("message", async (event: MessageEvent) => {
     case "importReady": {
       importQueueIdx = 0;
       importTotalElements = 0;
+      cancelRequested = false;
       sendNextImportSlide();
       break;
     }
@@ -501,6 +629,7 @@ window.addEventListener("message", async (event: MessageEvent) => {
     case "slideImported": {
       if (!msg.success) {
         isBusy = false;
+        importQueueSlides = [];
         setStatus(`Import failed on slide ${msg.slideNum}: ${msg.error}`, {
           pct: 100,
           state: "error",
@@ -514,6 +643,11 @@ window.addEventListener("message", async (event: MessageEvent) => {
       sendNextImportSlide();
       break;
     }
+
+    case "importSummary": {
+      renderFontNotice(msg.substitutedFonts || []);
+      break;
+    }
   }
 });
 
@@ -521,6 +655,9 @@ window.addEventListener("message", async (event: MessageEvent) => {
 
 tabExportBtn.addEventListener("click", () => setActiveTab("export"));
 tabImportBtn.addEventListener("click", () => setActiveTab("import"));
+
+scopeCurrentBtn.addEventListener("click", () => setExportScope("currentPage"));
+scopeAllBtn.addEventListener("click", () => setExportScope("allPages"));
 
 for (const card of modeCards) {
   const radio = card.querySelector<HTMLInputElement>('input[type="radio"]');
@@ -537,6 +674,12 @@ for (const card of pdfModeCards) {
   });
 }
 
+pdfOverlayTextEl.addEventListener("change", () => {
+  if (loadedFileExt === "pdf" && loadedFileBuffer) {
+    void parseLoadedFile(loadedPassword);
+  }
+});
+
 pdfWithBgEl.addEventListener("change", () => {
   if (loadedFileExt === "pdf" && loadedFileBuffer) {
     void parseLoadedFile(loadedPassword);
@@ -544,7 +687,7 @@ pdfWithBgEl.addEventListener("change", () => {
 });
 
 btnRefresh.addEventListener("click", () => {
-  postToPlugin({ kind: "refreshFrames" });
+  postToPlugin({ kind: "refreshFrames", scope: exportScope });
 });
 
 btnSelectAll.addEventListener("click", () => {
@@ -566,6 +709,7 @@ btnExport.addEventListener("click", () => {
 
   const options: ExportOptions = {
     frameIds: Array.from(selectedIds),
+    scope: exportScope,
     fileName: sanitizeFileName(fileNameEl.value),
     mode: getSelectedMode(),
     rasterScale: Number(rasterScaleEl.value) || 2,
@@ -604,6 +748,12 @@ dropZoneEl.addEventListener("drop", (e) => {
 
 btnClearFile.addEventListener("click", clearLoadedFile);
 
+btnTogglePwd.addEventListener("click", () => {
+  importPasswordEl.type =
+    importPasswordEl.type === "password" ? "text" : "password";
+  importPasswordEl.focus();
+});
+
 btnUnlock.addEventListener("click", () => {
   loadedPassword = importPasswordEl.value;
   void parseLoadedFile(loadedPassword);
@@ -616,6 +766,11 @@ importPasswordEl.addEventListener("keydown", (e) => {
   }
 });
 
+btnCancelImport.addEventListener("click", () => {
+  cancelRequested = true;
+  setStatus("Cancelling after current slide…", { state: "normal" });
+});
+
 btnImport.addEventListener("click", () => {
   if (isBusy || parsedSlides.length === 0) return;
 
@@ -623,13 +778,16 @@ btnImport.addEventListener("click", () => {
   const scale = Number(importScaleEl.value) || 1;
   const layout =
     (importLayoutEl.value as ImportOptions["layout"]) || "horizontal";
+  const boardSize = importBoardSizeEl.value || "original";
 
   const options: ImportOptions = {
     slideSpacing: spacing,
     layout,
     createFrames: true,
     scale,
+    boardSize,
     textAsCurves: getSelectedPdfMode() === "vector",
+    overlayText: pdfOverlayTextEl.checked,
     withBackground: pdfWithBgEl.checked,
   };
 
@@ -637,8 +795,10 @@ btnImport.addEventListener("click", () => {
   importQueueOptions = options;
   importQueueIdx = 0;
   importTotalElements = 0;
+  cancelRequested = false;
 
   isBusy = true;
+  renderFontNotice([]);
   updateImportButton();
   updateExportButton();
   setStatus("Preparing Pixso canvas…", { pct: 2, state: "normal" });
@@ -661,4 +821,4 @@ syncModeCards();
 syncPdfModeCards();
 setActiveTab("export");
 updateImportButton();
-postToPlugin({ kind: "ready" });
+postToPlugin({ kind: "ready", scope: exportScope });
