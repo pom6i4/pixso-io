@@ -13,8 +13,10 @@ import { parsePptx } from "./pptx-parser";
 import { parsePdf } from "./pdf-parser";
 import { decryptOffice, isOLE2 } from "./office-crypto";
 import type {
+  ExportFontPolicy,
   ExportMode,
   ExportOptions,
+  ExportPreflight,
   ExportScope,
   FontSubstitution,
   FrameCandidate,
@@ -28,32 +30,41 @@ import type {
 
 // ─── Native Pixso Theme Sync ────────────────────────────────────────────────
 
+function parseColorLuminance(raw: string): number | null {
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  let r: number, g: number, b: number;
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+  if (hexMatch) {
+    const h = hexMatch[1];
+    if (h.length === 3) {
+      r = parseInt(h[0] + h[0], 16);
+      g = parseInt(h[1] + h[1], 16);
+      b = parseInt(h[2] + h[2], 16);
+    } else {
+      r = parseInt(h.slice(0, 2), 16);
+      g = parseInt(h.slice(2, 4), 16);
+      b = parseInt(h.slice(4, 6), 16);
+    }
+  } else {
+    const rgbMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(s);
+    if (!rgbMatch) return null;
+    r = Number(rgbMatch[1]);
+    g = Number(rgbMatch[2]);
+    b = Number(rgbMatch[3]);
+  }
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
 function syncPixsoTheme(): void {
   const styles = getComputedStyle(document.documentElement);
-  const canvasBg = styles.getPropertyValue("--color-bg-canvas").trim().toLowerCase();
-  const popoverBg = styles.getPropertyValue("--color-bg-popover").trim().toLowerCase();
+  const popoverBg = styles.getPropertyValue("--color-bg-popover").trim();
+  const canvasBg = styles.getPropertyValue("--color-bg-canvas").trim();
 
   let isDark: boolean | null = null;
-  const probe = canvasBg || popoverBg;
-  if (probe) {
-    if (
-      probe === "#1a1a1a" ||
-      probe === "#262626" ||
-      probe === "#1e1e1e" ||
-      probe.startsWith("rgb(26") ||
-      probe.startsWith("rgb(38") ||
-      probe.startsWith("rgb(30")
-    ) {
-      isDark = true;
-    } else if (
-      probe === "#e6e6e6" ||
-      probe === "#ffffff" ||
-      probe === "#fff" ||
-      probe.startsWith("rgb(230") ||
-      probe.startsWith("rgb(255")
-    ) {
-      isDark = false;
-    }
+  const lum = parseColorLuminance(popoverBg) ?? parseColorLuminance(canvasBg);
+  if (lum !== null) {
+    isDark = lum < 0.45;
   }
 
   if (isDark === null) {
@@ -94,6 +105,13 @@ const slideSizeEl = document.getElementById("slide-size") as HTMLSelectElement;
 const sortOrderEl = document.getElementById("sort-order") as HTMLSelectElement;
 const rasterScaleEl = document.getElementById("raster-scale") as HTMLSelectElement;
 const fileNameEl = document.getElementById("file-name") as HTMLInputElement;
+const exportPreflightEl = document.getElementById("export-preflight") as HTMLElement;
+const preflightBadgesEl = document.getElementById("preflight-badges") as HTMLSpanElement;
+const preflightFontsTextEl = document.getElementById("preflight-fonts-text") as HTMLDivElement;
+const fontPolicyRowEl = document.getElementById("font-policy-row") as HTMLDivElement;
+const fontPolicyEl = document.getElementById("font-policy") as HTMLSelectElement;
+const fallbackFontWrapEl = document.getElementById("fallback-font-wrap") as HTMLDivElement;
+const fallbackFontEl = document.getElementById("fallback-font") as HTMLSelectElement;
 const btnExport = document.getElementById("btn-export") as HTMLButtonElement;
 const modeCards = Array.from(
   document.querySelectorAll<HTMLLabelElement>("#panel-export .mode-card")
@@ -184,6 +202,41 @@ function hideStatus(): void {
   statusBoxEl.classList.add("hidden");
 }
 
+let lastPreflight: ExportPreflight | undefined;
+
+function renderExportPreflight(pf?: ExportPreflight): void {
+  lastPreflight = pf;
+  if (!pf || activeTab !== "export") {
+    exportPreflightEl.classList.add("hidden");
+    return;
+  }
+  const hasCustom = pf.customFonts.length > 0;
+  const badges: string[] = [];
+  if (pf.notesCount > 0) badges.push(`${pf.notesCount} notes`);
+  if (pf.maskCount > 0) badges.push(`${pf.maskCount} mask`);
+  if (pf.blurCount > 0) badges.push(`${pf.blurCount} blur`);
+  if (pf.ignoredCount > 0) badges.push(`${pf.ignoredCount} #ignore`);
+
+  if (!hasCustom && badges.length === 0) {
+    exportPreflightEl.classList.add("hidden");
+    return;
+  }
+
+  exportPreflightEl.classList.remove("hidden");
+  exportPreflightEl.classList.toggle("is-info", !hasCustom);
+  preflightBadgesEl.textContent = badges.join(" · ");
+
+  if (hasCustom) {
+    const shown = pf.customFonts.slice(0, 5).join(", ");
+    const more = pf.customFonts.length > 5 ? ` (+${pf.customFonts.length - 5})` : "";
+    preflightFontsTextEl.textContent = `Non-system font${pf.customFonts.length > 1 ? "s" : ""} (${shown}${more}) may substitute in PowerPoint.`;
+    fontPolicyRowEl.classList.remove("hidden");
+  } else {
+    preflightFontsTextEl.textContent = "All fonts are PowerPoint-safe system fonts.";
+    fontPolicyRowEl.classList.add("hidden");
+  }
+}
+
 function renderFontNotice(subs: FontSubstitution[]): void {
   if (!subs || subs.length === 0) {
     fontNoticeEl.classList.add("hidden");
@@ -213,6 +266,8 @@ function setActiveTab(tab: "export" | "import"): void {
   panelImportEl.classList.toggle("hidden", isExport);
   btnExport.classList.toggle("hidden", !isExport);
   importActionsEl.classList.toggle("hidden", isExport);
+  if (!isBusy) hideStatus();
+  renderExportPreflight(lastPreflight);
 }
 
 function setExportScope(scope: ExportScope): void {
@@ -412,6 +467,9 @@ async function parseLoadedFile(password?: string): Promise<void> {
         setStatus(m, { pct: 60, state: "normal" });
       });
       parsedSlides = res.slides;
+      if (res.fonts && res.fonts.length > 0) {
+        postToPlugin({ kind: "checkFonts", fonts: res.fonts });
+      }
     } else if (loadedFileExt === "pdf") {
       const textAsCurves = getSelectedPdfMode() === "vector";
       const withBg = pdfWithBgEl.checked;
@@ -566,6 +624,19 @@ window.addEventListener("message", async (event: MessageEvent) => {
       }
 
       renderFramesList();
+      renderExportPreflight(msg.preflight);
+      break;
+    }
+
+    case "fontsChecked": {
+      if (msg.missing && msg.missing.length > 0) {
+        const list = msg.missing.slice(0, 6).join(", ");
+        const extra = msg.missing.length > 6 ? ` (+${msg.missing.length - 6} more)` : "";
+        fontNoticeEl.textContent = `Missing in Pixso: ${list}${extra} — will fall back to Inter during import.`;
+        fontNoticeEl.classList.remove("hidden");
+      } else {
+        renderFontNotice([]);
+      }
       break;
     }
 
@@ -704,6 +775,13 @@ fileNameEl.addEventListener("input", () => {
   userEditedFileName = true;
 });
 
+fontPolicyEl.addEventListener("change", () => {
+  fallbackFontWrapEl.classList.toggle(
+    "hidden",
+    fontPolicyEl.value !== "substitute"
+  );
+});
+
 btnExport.addEventListener("click", () => {
   if (isBusy || selectedIds.size === 0) return;
 
@@ -715,6 +793,8 @@ btnExport.addEventListener("click", () => {
     rasterScale: Number(rasterScaleEl.value) || 2,
     slideSize: (slideSizeEl.value as SlideSizePreset) || "original",
     sortOrder: (sortOrderEl.value as SortOrder) || "reading",
+    fontPolicy: (fontPolicyEl.value as ExportFontPolicy) || "keep",
+    fallbackFont: fallbackFontEl.value || "Arial",
   };
 
   isBusy = true;

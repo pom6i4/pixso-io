@@ -6,6 +6,11 @@ export type ExportMode = "editable" | "hybrid" | "visual";
 export type ExportScope = "currentPage" | "allPages";
 export type SortOrder = "reading" | "canvas" | "name";
 export type SlideSizePreset = "original" | "16x9" | "4x3";
+export type ExportFontPolicy =
+  | "keep"
+  | "curves_headings"
+  | "curves_custom"
+  | "substitute";
 
 export interface ExportOptions {
   /** Frame IDs selected by the user */
@@ -26,6 +31,19 @@ export interface ExportOptions {
   slideSize: SlideSizePreset;
   /** Ordering strategy when exporting multiple frames */
   sortOrder: SortOrder;
+  /** How to handle non-system fonts on export */
+  fontPolicy?: ExportFontPolicy;
+  /** Target system font when fontPolicy === "substitute" */
+  fallbackFont?: string;
+}
+
+export interface ExportPreflight {
+  customFonts: string[];
+  systemFonts: string[];
+  maskCount: number;
+  blurCount: number;
+  notesCount: number;
+  ignoredCount: number;
 }
 
 export interface ImportOptions {
@@ -79,6 +97,7 @@ export interface GradientStop {
 
 export interface GradientFill {
   type: "linear" | "radial";
+  /** Angle in degrees (clockwise from left-to-right: 0 = L->R, 90 = T->B, 45 = TL->BR) */
   angle?: number;
   stops: GradientStop[];
 }
@@ -102,7 +121,7 @@ interface BaseElement {
   y: number;
   width: number;
   height: number;
-  rotation?: number; // degrees
+  rotation?: number; // degrees clockwise
   opacity?: number; // 0..1
   shadow?: ShadowEffect;
   glow?: GlowEffect;
@@ -210,6 +229,7 @@ export interface SlideData {
   background?: string; // #RRGGBB
   backgroundGradient?: GradientFill;
   backgroundImage?: string; // data URL
+  notes?: string; // PowerPoint Speaker Notes
   elements: SlideElement[];
 }
 
@@ -217,6 +237,7 @@ export interface SlideData {
 export type UIMessage =
   | { kind: "ready"; scope?: ExportScope }
   | { kind: "refreshFrames"; scope?: ExportScope }
+  | { kind: "checkFonts"; fonts: string[] }
   | { kind: "startExport"; options: ExportOptions }
   | {
       kind: "startImport";
@@ -247,6 +268,12 @@ export type PluginMessage =
       fileName: string;
       frames: FrameCandidate[];
       selectionIds: string[];
+      preflight: ExportPreflight;
+    }
+  | {
+      kind: "fontsChecked";
+      available: string[];
+      missing: string[];
     }
   | {
       kind: "exportProgress";

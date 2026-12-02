@@ -5,6 +5,23 @@ All notable changes to **Pixso IO** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-03
+
+### Added
+- **Export Pre-flight Check & Font Policy**: scans slides before export for non-system fonts, masks, blurs, `#notes`, and `#ignore` layers; offers **Keep Editable**, **Outline Headings (≥24px)**, **Outline All Custom**, or **Substitute System Font** (`Arial` / `Calibri` / `Helvetica`).
+- **Pre-import Font Availability Check**: probes parsed `.pptx` fonts against Pixso via `checkFonts` before clicking Import and warns about missing fonts that will fall back to `Inter`.
+- **Speaker Notes & Ignored Layers**: automatically exports `frame.description` and `#notes` / `[notes]` text layers into PowerPoint Speaker Notes (`slide.addNotes`), and skips helper layers prefixed with `#ignore` / `[ignore]`.
+- **Mixed Rich-Text Runs on Export & `.pptx` Import**: extracts multi-style runs via `getStyledTextSegments` with a character-range API fallback (`getRangeFills`/`getRangeFontName`/`getRangeFontSize`), and restores per-run bold, italic, underline, font size, font family, and color on `.pptx` import via `setRange*`.
+
+### Changed
+- **Native Pixso Inspector UI**: removed redundant double header in favor of a single `38px` tab bar (`Export` | `Import`), bound surfaces/inputs/brand accent directly to Pixso's injected `--color-*` theme tokens with luminance-based Light/Dark detection, adopted `28px` inspector control heights with custom SVG select chevrons, moved `Pre-flight` into a sticky footer strip above the primary CTA, and added mode & `#notes`/`#ignore` tooltips.
+
+### Fixed
+- **Gradients across Slide Backgrounds, Cards, Rectangles, and Ellipses**: extracts exact linear gradient angles from `gradientTransform`, preserves editable child text inside gradient container frames (no longer flattening card text into PNG), uses compact JPEG (`0.92`) for opaque sharp-cornered gradient backgrounds (~80×–170× smaller than PNG), and transparent PNG for rounded/elliptical gradient shapes.
+- **Outlined Text Aspect Ratio (`Outline Headings` / `Outline All Custom`)**: reads actual rendered PNG dimensions from the `IHDR` header so outlined headings match exact glyph proportions without horizontal stretching or clipping.
+- **Rotated Shapes & Text (`rotation ≠ 0`)**: computes exact unrotated dimensions and center-pivot placement from `absoluteTransform` instead of inflated AABB coordinates.
+- **Cropped Photos & Masked Groups**: preserves `FILL`/`CROP`/`TILE` aspect-ratio cropping, rounded-corner image masks, and `isMask` container groups via Pixso `exportAsync`.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

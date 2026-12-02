@@ -10,6 +10,7 @@ import PptxGenJS from "pptxgenjs";
 import { parseSVG, makeAbsolute } from "svg-path-parser";
 import type {
   ExportOptions,
+  GradientFill,
   ShadowEffect,
   SlideData,
   SlideElement,
@@ -17,6 +18,155 @@ import type {
 } from "./types";
 
 const PX_PER_INCH = 96;
+
+const SAFE_PPTX_FONTS = new Set([
+  "arial",
+  "calibri",
+  "cambria",
+  "consolas",
+  "courier new",
+  "georgia",
+  "helvetica",
+  "segoe ui",
+  "tahoma",
+  "times new roman",
+  "trebuchet ms",
+  "verdana",
+]);
+
+function resolveExportFont(
+  family: string | undefined,
+  options: ExportOptions
+): string {
+  const clean = (family || "Arial").trim();
+  if (options.fontPolicy === "substitute") {
+    if (!SAFE_PPTX_FONTS.has(clean.toLowerCase())) {
+      return options.fallbackFont || "Arial";
+    }
+  }
+  return clean;
+}
+
+function hexToRgbaCss(hex: string, alpha = 1): string {
+  const rgb = hexToRGB(hex);
+  const r = parseInt(rgb.slice(0, 2), 16) || 0;
+  const g = parseInt(rgb.slice(2, 4), 16) || 0;
+  const b = parseInt(rgb.slice(4, 6), 16) || 0;
+  return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, alpha))})`;
+}
+
+/**
+ * Renders a linear or radial gradient rectangle/ellipse onto a Canvas data URL.
+ * Uses compact JPEG for opaque sharp-cornered backgrounds (~80x smaller than PNG)
+ * and transparent PNG for rounded/elliptical/semi-transparent gradient shapes.
+ * Universally supported across PowerPoint (Windows/macOS), Keynote, Google Slides, and LibreOffice.
+ */
+function renderGradientToPngDataUrl(params: {
+  shape: "rect" | "ellipse";
+  width: number;
+  height: number;
+  gradient: GradientFill;
+  cornerRadius?: number;
+  stroke?: string;
+  strokeOpacity?: number;
+  strokeWidth?: number;
+  opacity?: number;
+  rasterScale?: number;
+}): string | null {
+  try {
+    const needsAlpha =
+      params.shape === "ellipse" ||
+      (params.cornerRadius !== undefined && params.cornerRadius > 0) ||
+      (params.opacity ?? 1) < 0.999 ||
+      params.gradient.stops.some((s) => (s.opacity ?? 1) < 0.999) ||
+      Boolean(params.stroke && (params.strokeOpacity ?? 1) < 0.999);
+
+    const scale = Math.min(2, Math.max(1, params.rasterScale || 2));
+    const maxPx = needsAlpha ? 1024 : 1280;
+    const rawW = Math.max(2, params.width);
+    const rawH = Math.max(2, params.height);
+    const effScale = Math.min(scale, maxPx / Math.max(rawW, rawH));
+    const cw = Math.max(2, Math.round(rawW * effScale));
+    const ch = Math.max(2, Math.round(rawH * effScale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    ctx.globalAlpha = Math.max(0, Math.min(1, params.opacity ?? 1));
+
+    const pad = params.stroke && params.strokeWidth ? (params.strokeWidth * effScale) / 2 : 0;
+    const x = pad;
+    const y = pad;
+    const w = Math.max(1, cw - pad * 2);
+    const h = Math.max(1, ch - pad * 2);
+
+    ctx.beginPath();
+    if (params.shape === "ellipse") {
+      ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    } else if (params.cornerRadius && params.cornerRadius > 0) {
+      const r = Math.min(params.cornerRadius * effScale, w / 2, h / 2);
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    } else {
+      ctx.rect(x, y, w, h);
+    }
+
+    let grad: CanvasGradient;
+    if (params.gradient.type === "radial") {
+      grad = ctx.createRadialGradient(
+        cw / 2,
+        ch / 2,
+        0,
+        cw / 2,
+        ch / 2,
+        Math.max(cw, ch) / 2
+      );
+    } else {
+      // angle: degrees clockwise from left-to-right (0 = L->R, 90 = T->B, 45 = TL->BR)
+      const rad = ((params.gradient.angle ?? 0) * Math.PI) / 180;
+      const dx = Math.cos(rad);
+      const dy = Math.sin(rad);
+      const halfLen = (Math.abs(cw * dx) + Math.abs(ch * dy)) / 2;
+      grad = ctx.createLinearGradient(
+        cw / 2 - dx * halfLen,
+        ch / 2 - dy * halfLen,
+        cw / 2 + dx * halfLen,
+        ch / 2 + dy * halfLen
+      );
+    }
+
+    for (const s of params.gradient.stops) {
+      const stopPos = Math.max(0, Math.min(1, (s.position ?? 0) / 100));
+      grad.addColorStop(stopPos, hexToRgbaCss(s.color, s.opacity ?? 1));
+    }
+
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    if (params.stroke && params.strokeWidth) {
+      ctx.strokeStyle = hexToRgbaCss(params.stroke, params.strokeOpacity ?? 1);
+      ctx.lineWidth = Math.max(1, params.strokeWidth * effScale);
+      ctx.stroke();
+    }
+
+    return needsAlpha
+      ? canvas.toDataURL("image/png")
+      : canvas.toDataURL("image/jpeg", 0.92);
+  } catch {
+    return null;
+  }
+}
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -381,6 +531,13 @@ export async function exportSlidesToPptx(
     if (slideData.background) {
       slide.background = { color: hexToRGB(slideData.background) };
     }
+    if (slideData.notes && slideData.notes.trim()) {
+      try {
+        slide.addNotes(slideData.notes.trim());
+      } catch {
+        // Ignore notes error
+      }
+    }
 
     // Fit this slide's coordinate space proportionally into the presentation layout
     const targetPxW = layout.widthIn * PX_PER_INCH;
@@ -392,9 +549,28 @@ export async function exportSlidesToPptx(
     const offsetX = (targetPxW - slideData.width * scale) / 2;
     const offsetY = (targetPxH - slideData.height * scale) / 2;
 
+    if (slideData.backgroundGradient) {
+      const bgPng = renderGradientToPngDataUrl({
+        shape: "rect",
+        width: slideData.width,
+        height: slideData.height,
+        gradient: slideData.backgroundGradient,
+        rasterScale: options.rasterScale,
+      });
+      if (bgPng) {
+        slide.addImage({
+          data: bgPng,
+          x: pxToIn(offsetX / scale, scale),
+          y: pxToIn(offsetY / scale, scale),
+          w: pxToIn(slideData.width, scale),
+          h: pxToIn(slideData.height, scale),
+        });
+      }
+    }
+
     for (const el of slideData.elements) {
       try {
-        addElementToSlide(slide, el, pptx, scale, offsetX, offsetY);
+        addElementToSlide(slide, el, pptx, scale, offsetX, offsetY, options);
         totalElements++;
       } catch (err) {
         console.warn("[pixso-io] Skipped element:", el.name, err);
@@ -425,7 +601,8 @@ function addElementToSlide(
   pptx: PptxGenJS,
   scale: number,
   offsetX: number,
-  offsetY: number
+  offsetY: number,
+  options: ExportOptions
 ): void {
   const x = pxToIn(el.x + offsetX / scale, scale);
   const y = pxToIn(el.y + offsetY / scale, scale);
@@ -435,27 +612,29 @@ function addElementToSlide(
   switch (el.type) {
     case "rect": {
       if (el.gradient) {
-        const svgFallback = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${el.width} ${el.height}" width="${el.width}" height="${el.height}"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">${el.gradient.stops
-          .map(
-            (s) =>
-              `<stop offset="${s.position}%" stop-color="${s.color}" stop-opacity="${
-                s.opacity ?? 1
-              }"/>`
-          )
-          .join("")}</linearGradient></defs><rect width="${el.width}" height="${
-          el.height
-        }" rx="${el.cornerRadius || 0}" fill="url(#g)" stroke="${
-          el.stroke || "none"
-        }" stroke-width="${el.strokeWidth || 0}"/></svg>`;
-        slide.addImage({
-          data: svgToDataUrl(svgFallback),
-          x,
-          y,
-          w,
-          h,
-          rotate: el.rotation || 0,
+        const png = renderGradientToPngDataUrl({
+          shape: "rect",
+          width: el.width,
+          height: el.height,
+          gradient: el.gradient,
+          cornerRadius: el.cornerRadius,
+          stroke: el.stroke,
+          strokeOpacity: el.strokeOpacity,
+          strokeWidth: el.strokeWidth,
+          opacity: el.opacity,
+          rasterScale: options.rasterScale,
         });
-        break;
+        if (png) {
+          slide.addImage({
+            data: png,
+            x,
+            y,
+            w,
+            h,
+            rotate: el.rotation || 0,
+          });
+          break;
+        }
       }
 
       const opts: PptxGenJS.ShapeProps = {
@@ -498,6 +677,30 @@ function addElementToSlide(
     }
 
     case "ellipse": {
+      if (el.gradient) {
+        const png = renderGradientToPngDataUrl({
+          shape: "ellipse",
+          width: el.width,
+          height: el.height,
+          gradient: el.gradient,
+          stroke: el.stroke,
+          strokeOpacity: el.strokeOpacity,
+          strokeWidth: el.strokeWidth,
+          opacity: el.opacity,
+          rasterScale: options.rasterScale,
+        });
+        if (png) {
+          slide.addImage({
+            data: png,
+            x,
+            y,
+            w,
+            h,
+            rotate: el.rotation || 0,
+          });
+          break;
+        }
+      }
       const opts: PptxGenJS.ShapeProps = {
         x,
         y,
@@ -582,7 +785,7 @@ function addElementToSlide(
           const runOpacity = (r.opacity ?? 1) * (el.opacity ?? 1);
           const runOpts: PptxGenJS.TextPropsOptions = {
             fontSize: runPt,
-            fontFace: r.fontFamily || el.fontFamily || "Inter",
+            fontFace: resolveExportFont(r.fontFamily || el.fontFamily, options),
             color: hexToRGB(r.color || el.color),
             bold: r.bold ?? el.bold ?? false,
             italic: r.italic ?? el.italic ?? false,
@@ -598,7 +801,7 @@ function addElementToSlide(
         slide.addText(pptxRuns, textOpts);
       } else {
         textOpts.fontSize = basePt;
-        textOpts.fontFace = el.fontFamily || "Inter";
+        textOpts.fontFace = resolveExportFont(el.fontFamily, options);
         textOpts.color = hexToRGB(el.color);
         textOpts.bold = el.bold || false;
         textOpts.italic = el.italic || false;

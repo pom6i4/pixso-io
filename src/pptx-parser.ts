@@ -7,7 +7,7 @@
 
 import JSZip from "jszip";
 import type {
-    SlideData, SlideElement, TextElement, RectElement, EllipseElement,
+    SlideData, SlideElement, TextElement, TextRun, RectElement, EllipseElement,
     ImageElement, GroupElement, GradientFill, GradientStop, ShadowEffect, GlowEffect
 } from "./types";
 import { convertMetafileToSvgDataUrl } from "./emf-parser";
@@ -379,11 +379,12 @@ function parseFontSize(val: string | null): number {
 }
 
 function extractText(txBody: Element, currentColors: Record<string, string>, usedFonts?: Set<string>): {
-    text: string; fontSize: number; fontWeight: string;
+    text: string; runs: TextRun[]; fontSize: number; fontWeight: string;
     fontFamily?: string; color: string; italic: boolean;
     align: "left" | "center" | "right"
 } {
     const paragraphs: string[] = [];
+    const richRuns: TextRun[] = [];
     let fontSize = 14;
     let fontWeight = "400";
     let fontFamily: string | undefined;
@@ -394,6 +395,7 @@ function extractText(txBody: Element, currentColors: Record<string, string>, use
 
     const pEls = txBody.querySelectorAll("p");
     for (const p of pEls) {
+        let paraDefFontSize = fontSize;
         const pPr = p.querySelector("pPr");
         if (pPr) {
             const algn = pPr.getAttribute("algn");
@@ -402,50 +404,97 @@ function extractText(txBody: Element, currentColors: Record<string, string>, use
 
             // Default font size from paragraph properties
             const defRPr = pPr.querySelector("defRPr");
-            if (defRPr && !styleSet) {
+            if (defRPr) {
                 const sz = defRPr.getAttribute("sz");
-                if (sz) fontSize = parseFontSize(sz);
+                if (sz) {
+                    paraDefFontSize = parseFontSize(sz);
+                    if (!styleSet) fontSize = paraDefFontSize;
+                }
             }
         }
 
         const runs = p.querySelectorAll("r");
         const parts: string[] = [];
+        const paraRuns: TextRun[] = [];
         for (const r of runs) {
             const t = r.querySelector("t");
-            if (t?.textContent) parts.push(t.textContent);
+            const rText = t?.textContent ?? "";
+            if (rText) parts.push(rText);
+
+            let runSize = paraDefFontSize;
+            let runBold = false;
+            let runItalic = false;
+            let runUnderline = false;
+            let runFamily = fontFamily;
+            let runColor = color;
 
             const rPr = r.querySelector("rPr");
             if (rPr) {
                 const sz = rPr.getAttribute("sz");
-                // Use first run's style as dominant (most visible)
-                if (!styleSet && sz) fontSize = parseFontSize(sz);
+                if (sz) {
+                    runSize = parseFontSize(sz);
+                    if (!styleSet) fontSize = runSize;
+                }
 
                 const b = rPr.getAttribute("b");
-                if (!styleSet && (b === "1" || b === "true")) fontWeight = "700";
+                if (b === "1" || b === "true") {
+                    runBold = true;
+                    if (!styleSet) fontWeight = "700";
+                }
 
                 const i = rPr.getAttribute("i");
-                if (!styleSet && (i === "1" || i === "true")) italic = true;
+                if (i === "1" || i === "true") {
+                    runItalic = true;
+                    if (!styleSet) italic = true;
+                }
+
+                const u = rPr.getAttribute("u");
+                if (u && u !== "none") {
+                    runUnderline = true;
+                }
 
                 // Font family
                 const latin = rPr.querySelector("latin");
                 if (latin) {
                     const typeface = latin.getAttribute("typeface");
                     if (typeface && typeface !== "+mj-lt" && typeface !== "+mn-lt") {
+                        runFamily = typeface;
                         if (!styleSet) fontFamily = typeface;
                         if (usedFonts) usedFonts.add(typeface);
                     }
                 }
 
                 const solidFill = rPr.querySelector("solidFill");
-                if (!styleSet && solidFill) color = parseColor(solidFill, currentColors);
+                if (solidFill) {
+                    runColor = parseColor(solidFill, currentColors);
+                    if (!styleSet) color = runColor;
+                }
 
-                if (t?.textContent?.trim()) styleSet = true;
+                if (rText.trim()) styleSet = true;
+            }
+
+            if (rText) {
+                paraRuns.push({
+                    text: rText,
+                    fontSize: runSize,
+                    fontFamily: runFamily,
+                    bold: runBold,
+                    italic: runItalic,
+                    underline: runUnderline,
+                    color: runColor,
+                });
             }
         }
-        if (parts.length > 0) paragraphs.push(parts.join(""));
+        if (parts.length > 0) {
+            if (paragraphs.length > 0 && richRuns.length > 0) {
+                richRuns.push({ text: "\n" });
+            }
+            paragraphs.push(parts.join(""));
+            richRuns.push(...paraRuns);
+        }
     }
 
-    return { text: paragraphs.join("\n"), fontSize, fontWeight, fontFamily, color, italic, align };
+    return { text: paragraphs.join("\n"), runs: richRuns, fontSize, fontWeight, fontFamily, color, italic, align };
 }
 
 // ─── Transform Parsing ────────────────────────────────────
@@ -1017,14 +1066,15 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                             name: `Text: ${shapeName}`,
                             x: textX, y: textY, width: textW, height: textH,
                             text: finalTxt,
-                        fontSize: textData.fontSize,
-                        fontWeight: textData.fontWeight,
-                        fontFamily: textData.fontFamily,
-                        color: textData.color,
-                        align: textData.align,
-                        italic: textData.italic,
-                        rotation: rotation || undefined, shadow,
-                    } as TextElement);
+                            runs: finalTxt === textData.text && textData.runs.length > 1 ? textData.runs : undefined,
+                            fontSize: textData.fontSize,
+                            fontWeight: textData.fontWeight,
+                            fontFamily: textData.fontFamily,
+                            color: textData.color,
+                            align: textData.align,
+                            italic: textData.italic,
+                            rotation: rotation || undefined, shadow,
+                        } as TextElement);
                 }
             }
 

@@ -624,6 +624,45 @@ async function createTextNode(
   textNode.fontSize = Math.max(6, Math.round((el.fontSize || 14) * scale * 10) / 10);
   textNode.fills = solidPaint(el.color || "#000000", 1);
 
+  // Apply per-run rich formatting (mixed bold/italic/color/size inside one text block)
+  if (el.runs && el.runs.length > 1) {
+    let cursor = 0;
+    const totalLen = el.text.length;
+    for (const run of el.runs) {
+      const rLen = run.text?.length || 0;
+      const start = cursor;
+      const end = Math.min(totalLen, cursor + rLen);
+      cursor = end;
+      if (rLen === 0 || run.text === "\n" || start >= end) continue;
+      try {
+        const rFont = await resolvePixsoFont(
+          run.fontFamily || el.fontFamily,
+          run.bold ?? el.bold,
+          run.italic ?? el.italic,
+          run.bold ? "700" : el.fontWeight
+        );
+        if (typeof textNode.setRangeFontName === "function") {
+          textNode.setRangeFontName(start, end, rFont);
+        }
+        if (run.fontSize && typeof textNode.setRangeFontSize === "function") {
+          textNode.setRangeFontSize(
+            start,
+            end,
+            Math.max(6, Math.round(run.fontSize * scale * 10) / 10)
+          );
+        }
+        if (run.color && typeof textNode.setRangeFills === "function") {
+          textNode.setRangeFills(start, end, solidPaint(run.color, run.opacity ?? 1));
+        }
+        if (run.underline && typeof textNode.setRangeTextDecoration === "function") {
+          textNode.setRangeTextDecoration(start, end, "UNDERLINE");
+        }
+      } catch {
+        // Ignore partial range styling failure
+      }
+    }
+  }
+
   const hMap: Record<string, string> = {
     left: "LEFT",
     center: "CENTER",
