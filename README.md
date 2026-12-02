@@ -1,5 +1,12 @@
 # Pixso IO
 
+> Export Pixso frames to editable PowerPoint (`.pptx`). Import PowerPoint & PDF into Pixso. 100% client-side.
+
+![License](https://img.shields.io/badge/license-MIT-blue)
+![Version](https://img.shields.io/badge/version-0.4.0-green)
+![Pixso](https://img.shields.io/badge/Pixso-plugin-2563EB)
+![Privacy](https://img.shields.io/badge/processing-100%25%20local-0F172A)
+
 Open-source plugin for **Pixso** that provides bidirectional conversion between Pixso frames and **PowerPoint (`.pptx`)** / **PDF (`.pdf`)** — 100% client-side, with no external servers or file uploads.
 
 ## Features (`v0.4.0`)
