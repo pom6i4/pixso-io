@@ -1,0 +1,40 @@
+{
+  "name": "pixso-io",
+  "version": "0.1.0",
+  "description": "Export Pixso frames to editable PowerPoint (.pptx) presentations — 100% client-side",
+  "type": "module",
+  "scripts": {
+    "build:ui": "vite build",
+    "build:plugin": "BUILD_TARGET=plugin vite build",
+    "build": "npm run build:ui && npm run build:plugin && node scripts/copy-manifest.mjs",
+    "pack": "npm run build && node scripts/pack-zip.mjs",
+    "typecheck": "tsc --noEmit",
+    "dev": "npm run build:ui -- --watch"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1",
+    "pptxgenjs": "^4.0.1",
+    "svg-path-parser": "^1.1.0"
+  },
+  "devDependencies": {
+    "@types/svg-path-parser": "^1.1.6",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vite-plugin-singlefile": "^2.2.0"
+  },
+  "license": "MIT",
+  "author": "Roman Kuligin <pom6i4@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pom6i4/pixso-io"
+  },
+  "keywords": [
+    "pixso",
+    "plugin",
+    "export",
+    "pptx",
+    "powerpoint",
+    "slides",
+    "presentation"
+  ]
+}

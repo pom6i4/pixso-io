@@ -1,0 +1,8 @@
+{
+  "name": "Pixso IO — Export to PPTX",
+  "id": "pixso-io-pptx",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": ["pixso"]
+}
